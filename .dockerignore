@@ -1,0 +1,7 @@
+*
+!go.mod
+!go.sum
+!cmd
+!internal
+!vendor
+**/*_test.go

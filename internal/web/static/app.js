@@ -32,7 +32,7 @@
   });
   dlg.addEventListener('submit', async e => {
     e.preventDefault();
-    const f = e.target, b = e.submitter;
+    const f = e.target, b = e.submitter || one('button', f);
     b.disabled = true;
     try {
       const r = await fetch(f.action, { method: 'POST', body: new URLSearchParams(new FormData(f)) });

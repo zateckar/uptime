@@ -1,0 +1,25 @@
+services:
+  monitor:
+    build: .
+    image: monitor
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:8080:8080" # your reverse proxy adds HTTPS
+    environment:
+      MONITOR_URL: https://monitor.example.com
+      MONITOR_KEY_FILE: /run/secrets/monitor_key
+      # MONITOR_ALLOW_CIDRS: 10.0.0.0/8
+    secrets:
+      - monitor_key
+    volumes:
+      - data:/data
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+
+secrets:
+  monitor_key:
+    file: ./monitor_key
+
+volumes:
+  data:

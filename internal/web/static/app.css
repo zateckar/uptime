@@ -77,7 +77,7 @@ summary { list-style: none; cursor: pointer; } summary::-webkit-details-marker {
 .end { display: flex; flex-wrap: wrap; justify-content: flex-end; align-items: center; gap: 8px; padding: 10px 16px; border-top: 1px solid var(--line); background: var(--panel); }
 .f { display: grid; gap: 3px; align-content: start; min-width: 0; } .f input, .f select, .row input { width: 100%; } .row { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); gap: 10px; } fieldset .row { margin-bottom: 5px; } fieldset small { display: block; } .check { display: block; padding: 2px 0; } [aria-invalid] { outline: 1px solid var(--out); }
 .inline { display: flex; flex-wrap: wrap; align-items: start; gap: 8px 12px; } .inline .f { width: 260px; } .inline > button { margin-top: 20px; }
-.danger { padding: 9px 16px; } .danger summary { color: var(--down); } .danger form { padding: 8px 0 2px; display: grid; gap: 8px; justify-items: start; white-space: normal; } td .danger { padding: 0; }
+.danger { padding: 9px 16px; } .danger summary { color: var(--down); } .danger summary::before { margin-right: 8px; } .danger form { padding: 8px 0 2px; display: grid; gap: 8px; justify-items: start; white-space: normal; } td .danger { padding: 0; }
 dialog { width: min(624px, calc(100vw - 16px)); max-height: calc(100vh - 16px); overflow: auto; padding: 0; border: 0; background: none; color: var(--ink); box-shadow: 0 12px 40px rgb(0 0 0 / .35); } dialog::backdrop { background: rgb(20 23 26 / .35); } dialog .win { max-width: none; }
 
 @media (max-width: 900px) { .pair { grid-template-columns: minmax(0, 1fr); } }
