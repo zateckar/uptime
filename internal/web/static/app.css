@@ -37,7 +37,7 @@ table { border-collapse: collapse; font-variant-numeric: tabular-nums; } th { te
 .top nav { display: flex; overflow: auto hidden; padding: 2px 2px 0; }
 .top nav a { background: var(--panel); border: 1px solid; border-color: var(--hi) var(--lo) transparent var(--hi); padding: 4px 12px; color: var(--ink); text-decoration: none; white-space: nowrap; }
 .top nav a[aria-current] { background: var(--face); margin: -2px 0 0 -1px; padding-top: 6px; font-weight: 600; } .top nav a:focus-visible { outline-offset: -2px; }
-.ws { margin-left: auto; padding-bottom: 4px; display: flex; gap: 8px; align-items: center; } .ws label { color: var(--mute); }
+.ws { margin-left: auto; padding-bottom: 4px; display: flex; gap: 8px; align-items: center; } .ws label { color: var(--mute); } .me { margin-right: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 40ch; }
 .top-note { grid-area: 2 / 1 / 3 / -1; margin-bottom: 5px; }
 .rail, .main { grid-row: 3; background: var(--face); border: 1px solid; border-color: var(--raised); min-height: 0; } .main.wide { grid-column: 1 / -1; }
 .foot { grid-row: 4; grid-column: 1 / -1; display: flex; gap: 4px; padding-top: 4px; } .foot span { border: 1px solid; border-color: var(--sunken); padding: 2px 8px; } .foot span:first-child { flex: 1; }

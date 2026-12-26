@@ -2,6 +2,8 @@
 
 Watches HTTP and HTTPS addresses, explains failures, and tells Slack or Telegram once per incident. One container, one SQLite file, one third-party package (all vendored).
 
+![A monitor that is down: response time graph with outages in red, certificate, domain and DNS validity, and the incident with its alerts](docs/screenshot.png)
+
 - Phase timings (DNS, TCP, TLS, TTFB, download, redirects) and trends for 24 hours, 7, 30 and 90 days
 - Incidents after a set number of failures in a row, with alerts that are retried and survive restarts
 - Certificate, DNS and domain registration details, and one warning per expiring certificate and channel
@@ -24,6 +26,16 @@ Port 80 is optional. If it is open, Caddy redirects `http://` visitors to HTTPS 
    ```
    (umask 077 && openssl rand -base64 32 > monitor_key) && sudo chown 65532 monitor_key
    ```
+
+   On Windows, in PowerShell:
+
+   ```powershell
+   $b = New-Object byte[] 32
+   [Security.Cryptography.RandomNumberGenerator]::Create().GetBytes($b)
+   [IO.File]::WriteAllText("$PWD\monitor_key", [Convert]::ToBase64String($b))
+   ```
+
+   If you copy a key made on Windows to a Linux server, run `sudo chown 65532 monitor_key && sudo chmod 400 monitor_key` there.
 
 3. Start, then read the setup link from the log and open it to create the first account:
 
@@ -49,6 +61,13 @@ openssl rand -base64 32 > monitor_key && chmod 644 monitor_key
 docker run --rm -p 127.0.0.1:8080:8080 -v uptime:/data -v "$PWD/monitor_key:/key:ro" \
   -e MONITOR_KEY_FILE=/key -e MONITOR_HOST=localhost:8080 ghcr.io/zateckar/uptime
 ```
+
+In PowerShell, make the key as shown above, then:
+
+```powershell
+docker run --rm -p 127.0.0.1:8080:8080 -v uptime:/data -v "${PWD}\monitor_key:/key:ro" -e MONITOR_KEY_FILE=/key -e MONITOR_HOST=localhost:8080 ghcr.io/zateckar/uptime
+```
+
 > If you lose the key, the app does not start, and stored header values, channel tokens and passwords cannot be recovered.
 
 ## Settings
@@ -82,6 +101,16 @@ Register this redirect address with your provider: `https://monitor.example.com/
 | `MONITOR_OIDC_ALLOW_SUBJECTS`, `_ALLOW_EMAILS`, `_ALLOW_DOMAINS`, `_ALLOW_GROUPS` | Who may sign in, separated by commas. A match in any list is enough. Without lists, new people need an invitation |
 
 Emails and domains count only when the provider marks the address as verified. Groups come from the `groups` claim. Lists are checked at each sign-in; a session that has already started lasts up to 7 days. Signing in alone gives no access to a workspace: people also need an invitation.
+
+## Who can see what
+
+- **Everyone** sees only the workspaces they were invited to. For all others, the app answers "not found".
+- **Viewers** can look at everything in their workspace, but change nothing.
+- **Editors** can also change monitors and alert channels.
+- **Owners** can also invite and remove people and change their roles.
+- **The administrator**, who made the first account, can also create and delete workspaces. For this they see the name and size of every workspace, but not its monitors unless they are a member.
+
+The top of each page shows your name and your role in the current workspace. An owner invites people on the Members page. To try an invitation yourself, open the link in a private window; otherwise you are still signed in as yourself.
 
 ## Your own reverse proxy
 

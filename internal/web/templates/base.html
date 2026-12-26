@@ -21,7 +21,7 @@
 {{- with .User.Workspace.ID}}<a href="/w/{{.}}/monitors"{{if eq $.Tab "monitors"}} aria-current="page"{{end}}>Monitors</a><a href="/w/{{.}}/incidents"{{if eq $.Tab "incidents"}} aria-current="page"{{end}}>Incidents and alerts</a><a href="/w/{{.}}/channels"{{if eq $.Tab "channels"}} aria-current="page"{{end}}>Alert channels</a>
 {{- if $.User.Can 3}}<a href="/w/{{.}}/members"{{if eq $.Tab "members"}} aria-current="page"{{end}}>Members</a>{{end}}{{else}}<a href="/">Monitors</a>{{end}}
 {{- if .User.Admin}}<a href="/admin/workspaces"{{if eq .Tab "admin"}} aria-current="page"{{end}}>Workspaces</a>{{end}}<a href="/account"{{if eq .Tab "account"}} aria-current="page"{{end}}>Account</a></nav>
-{{- if .User.Workspace.ID}}<form class="ws" action="/switch"><label for="ws">Workspace</label><select id="ws" name="ws">{{range .User.Workspaces}}<option value="{{.ID}}"{{if eq .ID $.User.Workspace.ID}} selected{{end}}>{{.Name}}</option>{{end}}</select><button class="nojs">Switch</button></form>{{end}}</header>
+{{- if .User.Workspace.ID}}<form class="ws" action="/switch"><span class="me">{{.User.Who}}</span><label for="ws">Workspace</label><select id="ws" name="ws">{{range .User.Workspaces}}<option value="{{.ID}}"{{if eq .ID $.User.Workspace.ID}} selected{{end}}>{{.Name}}</option>{{end}}</select><button class="nojs">Switch</button></form>{{else}}<div class="ws"><span class="me">{{.User.Who}}</span></div>{{end}}</header>
 {{with .Flash}}<p class="note top-note{{if not $.FlashOK}} bad{{end}}" role="status">{{.}}</p>{{end}}
 {{template "content" .}}
 <footer class="foot" data-live="foot">{{range .Foot}}<span>{{.}}</span>{{end}}<span id="upd">Updated {{.Updated}}</span></footer></div></body>{{end}}</html>{{end}}

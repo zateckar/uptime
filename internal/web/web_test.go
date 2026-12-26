@@ -950,3 +950,50 @@ func TestErrorLogHidesTokens(t *testing.T) {
 		t.Errorf("log: %q", s)
 	}
 }
+
+// Each person sees the workspaces they belong to, their own name and role, and
+// no trace of other workspaces. That includes the administrator.
+func TestOnlyOwnWorkspaces(t *testing.T) {
+	a := newApp(t)
+	admin, ann, ben := a.user("admin", true), a.user("ann", false), a.user("ben", false)
+	red, blue := a.workspace("Red team", ann), a.workspace("Blue team", ben)
+	a.workspace("Admin team", admin)
+	a.monitor(red, "Red shop", "https://red.example.com/")
+	a.monitor(blue, "Blue shop", "https://blue.example.com/")
+	a.join(red, ben, auth.Viewer)
+
+	w := ann.get(fmt.Sprintf("/w/%d/monitors", red))
+	has(t, w, 200, "Red team", "Red shop", "User ann, owner")
+	for _, p := range []string{fmt.Sprintf("/w/%d/monitors", red), fmt.Sprintf("/w/%d/monitors?q=shop", red), fmt.Sprintf("/w/%d/incidents", red), fmt.Sprintf("/w/%d/members", red), "/account"} {
+		lacks(t, ann.get(p), "Blue", "Admin team")
+	}
+	has(t, ben.get(fmt.Sprintf("/w/%d/monitors", red)), 200, "Blue team", "User ben, viewer")
+	has(t, ben.get(fmt.Sprintf("/w/%d/monitors", blue)), 200, "User ben, owner")
+	for _, ws := range []int64{red, blue} { // the administrator is not a member either
+		has(t, admin.get(fmt.Sprintf("/w/%d/monitors", ws)), 404)
+	}
+	has(t, ann.get(fmt.Sprintf("/switch?ws=%d", blue)), 404)
+	if l := ben.get(fmt.Sprintf("/switch?ws=%d", blue)).Header().Get("Location"); l != fmt.Sprintf("/w/%d/monitors", blue) {
+		t.Errorf("switch: %s", l)
+	}
+}
+
+// Someone who tries out the link they made must not use it up.
+func TestInvitationForMember(t *testing.T) {
+	a := newApp(t)
+	c := a.user("ada", false)
+	ws := a.workspace("Shop", c)
+	token, _ := a.Auth.Invite(ctx, ws, auth.Viewer, "")
+	w := c.get("/invite/" + token)
+	has(t, w, 200, "You are signed in as User ada", "already in this workspace as an owner")
+	lacks(t, w, "Join workspace")
+	has(t, c.post("/invite/"+token), 422)
+	has(t, a.client().post("/invite/"+token, "name", "Bob", "login", "bob", "password", pw), 303)
+
+	bob := a.user("eva", false)
+	a.join(ws, bob, auth.Viewer)
+	token, _ = a.Auth.Invite(ctx, ws, auth.Editor, "") // a better role still counts
+	has(t, bob.get("/invite/"+token), 200, "Join workspace")
+	has(t, bob.post("/invite/"+token), 303)
+	has(t, bob.get(fmt.Sprintf("/w/%d/monitors", ws)), 200, "User eva, editor")
+}

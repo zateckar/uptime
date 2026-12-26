@@ -53,6 +53,14 @@ type ctxUser struct {
 
 func (u ctxUser) Can(r int) bool { return u.Workspace.Role >= auth.Role(r) }
 
+// Who names the user and their role in the current workspace.
+func (u ctxUser) Who() string {
+	if u.Workspace.ID == 0 {
+		return u.Name
+	}
+	return u.Name + ", " + strings.ToLower(u.Workspace.Role.String())
+}
+
 type handler func(w http.ResponseWriter, r *http.Request, u ctxUser) error
 
 // workspaceRoutes lists every page below /w/{ws} and the role it needs.

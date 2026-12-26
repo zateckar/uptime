@@ -150,9 +150,22 @@ func (s *Server) workspaceRename(w http.ResponseWriter, r *http.Request, u ctxUs
 type inviteData struct {
 	auth.Invitation
 	Token, RoleText, Err    string
-	Other                   bool // made for someone other than the signed-in user
+	Other                   bool   // made for someone other than the signed-in user
+	Already                 string // the role the signed-in user has, if the invitation adds nothing
 	Fields                  []field
 	SSO, SSOLink, LoginLink string
+}
+
+var roleText = map[auth.Role]string{auth.Viewer: "a viewer", auth.Editor: "an editor", auth.Owner: "an owner"}
+
+// already returns the user's role if the invitation would add nothing to it.
+func (u ctxUser) already(i auth.Invitation) string {
+	for _, ws := range u.Workspaces {
+		if ws.ID == i.Workspace && ws.Role >= i.Role {
+			return roleText[ws.Role]
+		}
+	}
+	return ""
 }
 
 func (s *Server) invitePage(w http.ResponseWriter, r *http.Request, u ctxUser) error {
@@ -170,7 +183,7 @@ func (s *Server) inviteView(w http.ResponseWriter, r *http.Request, u ctxUser, s
 	if err != nil {
 		return err
 	}
-	d := inviteData{Invitation: i, Token: token, RoleText: map[auth.Role]string{auth.Viewer: "a viewer", auth.Editor: "an editor", auth.Owner: "an owner"}[i.Role], Err: msg, LoginLink: "/login?next=/invite/" + token}
+	d := inviteData{Invitation: i, Token: token, RoleText: roleText[i.Role], Already: u.already(i), Err: msg, LoginLink: "/login?next=/invite/" + token}
 	d.Other = i.Email != "" && !strings.EqualFold(i.Email, u.Email)
 	if i.Email == "" { // a new local account cannot prove an address
 		d.Fields = accountFields(r)
@@ -183,18 +196,21 @@ func (s *Server) inviteView(w http.ResponseWriter, r *http.Request, u ctxUser, s
 
 func (s *Server) inviteAccept(w http.ResponseWriter, r *http.Request, u ctxUser) error {
 	token, user, fresh := r.PathValue("token"), u.ID, u.ID == 0
-	if _, err := s.Auth.PeekInvite(r.Context(), token); err != nil {
+	i, err := s.Auth.PeekInvite(r.Context(), token)
+	if err != nil {
 		return s.inviteView(w, r, u, http.StatusUnprocessableEntity, err.Error()) // before any password is hashed
+	}
+	if u.already(i) != "" { // keep the link for the person it is meant for
+		return s.inviteView(w, r, u, http.StatusUnprocessableEntity, "")
 	}
 	var ws int64
 	var h auth.Hash
 	if fresh {
-		var err error
 		if h, err = s.Auth.HashPassword(r.PostFormValue("password")); err != nil {
 			return s.inviteView(w, r, u, http.StatusUnprocessableEntity, err.Error())
 		}
 	}
-	err := s.DB.Tx(r.Context(), func(tx *sql.Tx) (err error) {
+	err = s.DB.Tx(r.Context(), func(tx *sql.Tx) (err error) {
 		if fresh {
 			if user, err = s.Auth.CreateLocal(tx, r.PostFormValue("name"), r.PostFormValue("login"), h, false); err != nil {
 				return err
