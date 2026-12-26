@@ -6,6 +6,8 @@ import (
 	"database/sql"
 	"fmt"
 	"io"
+	"log"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
@@ -38,7 +40,7 @@ const (
 
 type app struct {
 	*Server
-	t    *testing.T
+	t    testing.TB
 	h    http.Handler
 	path string
 	now  int64
@@ -47,7 +49,7 @@ type app struct {
 
 func (a *app) RoundTrip(r *http.Request) (*http.Response, error) { return a.send(r) }
 
-func newApp(t *testing.T) *app {
+func newApp(t testing.TB) *app {
 	t.Helper()
 	box, _ := secret.New(bytes.Repeat([]byte{1}, 32))
 	a := &app{t: t, path: filepath.Join(t.TempDir(), "x.db"), now: t0}
@@ -258,7 +260,7 @@ func TestOtherHostNames(t *testing.T) {
 		}
 	}
 	r := httptest.NewRequest("GET", "/healthz", nil)
-	r.Host = "127.0.0.1:8080"
+	r.Host, r.RemoteAddr = "127.0.0.1:8080", "127.0.0.1:5"
 	has(t, a.client().do(r), 200, "ok")
 }
 
@@ -273,7 +275,7 @@ func TestClientAddress(t *testing.T) {
 		{"172.31.0.2:9", "198.51.100.1, 10.9.0.1", "198.51.100.1", "198.51.100.1"},
 		{"172.31.0.2:9", "198.51.100.1, junk", "172.31.0.2", "172.31.0.2"},
 		{"172.31.0.2:9", "", "172.31.0.2", "172.31.0.2"},
-		{"[::ffff:172.31.0.2]:9", "2001:db8:1:2:3::4", "2001:db8:1:2:3::4", "2001:db8:1:2::/64"},
+		{"[::ffff:172.31.0.2]:9", "2001:db8:1:2:3::4", "2001:db8:1:2:3::4", "2001:db8:1::/48"},
 	} {
 		r := httptest.NewRequest("GET", "/", nil)
 		r.RemoteAddr = x.peer
@@ -887,4 +889,64 @@ func TestMarkup(t *testing.T) {
 	}
 	check(a.client(), "/login")
 	check(a.client(), "/invite/"+token)
+}
+
+func TestHealthOnlyLocal(t *testing.T) {
+	a := newApp(t)
+	for _, tc := range []struct {
+		peer, forwarded string
+		status          int
+	}{{"127.0.0.1:5", "", 200}, {"[::1]:5", "", 200}, {"203.0.113.5:5", "", 404}, {"172.31.250.1:5", "", 404}, {"127.0.0.1:5", "203.0.113.5", 404}} {
+		r := httptest.NewRequest("GET", "https://m.example/healthz", nil)
+		r.RemoteAddr = tc.peer
+		if tc.forwarded != "" {
+			r.Header.Set("X-Forwarded-For", tc.forwarded)
+		}
+		has(t, a.client().do(r), tc.status)
+	}
+}
+
+// A proxy and the app may disagree where a chunked request ends, so nothing
+// may follow it on the same connection.
+func TestChunkedClosesConnection(t *testing.T) {
+	a := newApp(t)
+	s := httptest.NewServer(a.h)
+	defer s.Close()
+	c, err := net.Dial("tcp", s.Listener.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	c.SetDeadline(time.Now().Add(5 * time.Second))
+	fmt.Fprint(c, "POST /x HTTP/1.1\r\nHost: m.example\r\nContent-Length: 4\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n\r\nGET /login HTTP/1.1\r\nHost: m.example\r\nConnection: close\r\n\r\n")
+	b, _ := io.ReadAll(c)
+	if n := strings.Count(string(b), "HTTP/1.1 "); n != 1 {
+		t.Errorf("%d answers, want 1", n)
+	}
+}
+
+func TestKnownBrowser(t *testing.T) {
+	a := newApp(t)
+	c := a.user("ada", false)
+	c.post("/logout")
+	if c.jar["__Host-device"] == "" {
+		t.Fatal("signing out forgot the browser")
+	}
+	for i := range 201 {
+		a.Auth.Login(ctx, "ada", "wrong", fmt.Sprint(i), "")
+	}
+	has(t, a.client().post("/login", "login", "ada", "password", pw), 429)
+	has(t, c.post("/login", "login", "ada", "password", pw), 303)
+}
+
+func TestErrorLogHidesTokens(t *testing.T) {
+	a := newApp(t)
+	var b bytes.Buffer
+	log.SetOutput(&b)
+	defer log.SetOutput(os.Stderr)
+	a.DB.R.Close()
+	has(t, a.client().get("/invite/secret-token%0Aforged"), 500)
+	if s := b.String(); !strings.Contains(s, "/invite/{token}") || strings.Contains(s, "secret-token") || strings.Contains(s, "\nforged") {
+		t.Errorf("log: %q", s)
+	}
 }

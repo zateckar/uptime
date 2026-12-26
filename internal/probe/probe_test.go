@@ -32,7 +32,7 @@ var ctx = context.Background()
 func TestPermit(t *testing.T) {
 	var p Policy
 	for _, s := range []string{"127.0.0.1", "::1", "10.0.0.1", "172.16.0.1", "192.168.0.1", "100.64.0.1", "169.254.1.1", "fe80::1", "fc00::1",
-		"0.0.0.0", "::", "224.0.0.1", "255.255.255.255", "::ffff:10.0.0.1", "64:ff9b::a00:1", "2002:a00:1::1", "fe80::1%eth0"} {
+		"0.0.0.0", "::", "224.0.0.1", "255.255.255.255", "::ffff:10.0.0.1", "64:ff9b::a00:1", "::ffff:0:a00:1", "2002:a00:1::1", "fe80::1%eth0"} {
 		if p.Permit(netip.MustParseAddr(s)) {
 			t.Errorf("%s is permitted", s)
 		}

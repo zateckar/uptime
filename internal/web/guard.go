@@ -45,12 +45,12 @@ func (s *Server) trusted(a netip.Addr) bool {
 	return false
 }
 
-// client names the person connecting for limits. One person usually has a
-// whole /64 of IPv6 addresses.
+// client names the person connecting for limits. One person can easily get a
+// whole /48 of IPv6 addresses.
 func (s *Server) client(r *http.Request) string {
 	a := s.clientIP(r)
 	if a.Is6() {
-		if p, err := a.Prefix(64); err == nil {
+		if p, err := a.Prefix(48); err == nil {
 			return p.String()
 		}
 	}
@@ -68,6 +68,13 @@ func (s *Server) anonymous(h handler) handler {
 		}
 		return h(w, r, u)
 	}
+}
+
+// local reports whether a request was made on this machine and not passed on
+// by a proxy. Only the health check of the container is.
+func local(r *http.Request) bool {
+	p, err := netip.ParseAddrPort(r.RemoteAddr)
+	return err == nil && p.Addr().Unmap().IsLoopback() && len(r.Header.Values("X-Forwarded-For")) == 0
 }
 
 // rightHost reports whether a request was meant for this app. Scanners that

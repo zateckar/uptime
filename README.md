@@ -87,12 +87,13 @@ Emails and domains count only when the provider marks the address as verified. G
 
 To use another proxy, remove `caddy` from compose.yaml and publish the app with `ports: ["127.0.0.1:8080:8080"]`. Keep `MONITOR_HOST` set to your domain name. The proxy must:
 
+- end HTTPS and forward plain HTTP to port 8080
 - pass on the original `Host` header; the app refuses other names
 - set `X-Forwarded-For`, and be listed in `MONITOR_TRUSTED_PROXIES`. A proxy running directly on this server is `172.31.250.1/32`; one in a container has its own address. Otherwise everyone shares one sign-in limit, and a stranger could use it up
 
 ## Security
 
-- **Sign-in limits per 15 minutes:** 10 attempts for one user name from one address, 30 from one address, 200 for one user name from anywhere.
+- **Sign-in limits per 15 minutes:** 10 attempts for one user name from one address, 30 from one address, 200 for one user name from anywhere. The last one does not apply to a browser that signed in with that name before, so strangers cannot lock its owner out. IPv6 addresses count per /48 network.
 - **For your firewall:** each refused sign-in is logged as `sign-in from ADDRESS refused`, for tools such as fail2ban.
 - **There is no second factor for passwords.** Use single sign-on with a provider that requires one, and keep a long random password for the administrator.
 - **The container** has no shell, runs without root rights, and can write only to `/data`.

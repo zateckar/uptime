@@ -178,7 +178,8 @@ func (e *Enricher) lookup(ctx context.Context, host, known string) (string, erro
 	for i := 0; i < len(labels)-1; i++ {
 		names = append(names, strings.Join(labels[i:], "."))
 	}
-	for _, n := range names { // another monitor may have asked already
+	names = names[max(0, len(names)-5):] // no registry sells names deeper than this
+	for _, n := range names {            // another monitor may have asked already
 		var fresh bool
 		err := e.DB.R.QueryRowContext(ctx, "SELECT checked IS NOT NULL AND next_at>? FROM domains WHERE name=?", now, n).Scan(&fresh)
 		if err != nil && err != sql.ErrNoRows {

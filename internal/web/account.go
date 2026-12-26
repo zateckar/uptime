@@ -55,7 +55,7 @@ func (s *Server) loginPage(w http.ResponseWriter, r *http.Request, u ctxUser) er
 }
 
 func (s *Server) login(w http.ResponseWriter, r *http.Request, _ ctxUser) error {
-	u, err := s.Auth.Login(r.Context(), r.PostFormValue("login"), r.PostFormValue("password"), s.client(r))
+	u, err := s.Auth.Login(r.Context(), r.PostFormValue("login"), r.PostFormValue("password"), s.client(r), s.cookie(r, "device"))
 	if err != nil {
 		log.Printf("sign-in from %s refused: %v", s.clientIP(r), err) // no names: people type passwords there by mistake
 	}
@@ -72,6 +72,7 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request, _ ctxUser) error 
 	if err := s.signIn(w, r, u.ID); err != nil {
 		return err
 	}
+	s.setCookie(w, "device", s.Auth.Device(u.Login), 365*86400)
 	return redirect(w, r, "%s", safeNext(r.PostFormValue("next")))
 }
 

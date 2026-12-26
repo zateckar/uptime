@@ -96,6 +96,10 @@ const csp = "default-src 'none'; style-src 'self'; script-src 'self'; img-src 's
 func (s *Server) Handler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) {
+		if !local(r) {
+			http.NotFound(w, r)
+			return
+		}
 		if err := s.DB.R.PingContext(r.Context()); err != nil {
 			http.Error(w, "database unavailable", http.StatusServiceUnavailable)
 			return
@@ -132,7 +136,10 @@ func (s *Server) Handler() http.Handler {
 		if !s.Cfg.Local() {
 			h.Set("Strict-Transport-Security", "max-age=31536000")
 		}
-		if r.URL.Path != "/healthz" && !s.rightHost(r) {
+		if len(r.TransferEncoding) > 0 { // a proxy may see its end elsewhere, so nothing may follow
+			h.Set("Connection", "close")
+		}
+		if !s.rightHost(r) && !(r.URL.Path == "/healthz" && local(r)) {
 			http.Error(w, "This address does not belong to the app.", http.StatusMisdirectedRequest)
 			return
 		}
@@ -236,7 +243,7 @@ func (s *Server) fail(w http.ResponseWriter, r *http.Request, u ctxUser, err err
 		s.message(w, r, u, http.StatusNotFound, "Page not found", "It may have been deleted, or you may not have access to it.")
 	case errors.Is(err, context.Canceled):
 	default:
-		log.Printf("%s %s: %v", r.Method, r.URL.Path, err)
+		log.Printf("%s: %v", r.Pattern, err) // not the path: it may hold an invitation token or line breaks
 		s.message(w, r, u, http.StatusInternalServerError, "Something went wrong", "The app's log has the details. Try again in a moment.")
 	}
 }
@@ -250,6 +257,14 @@ func (s *Server) cookieName(n string) string {
 
 func (s *Server) setCookie(w http.ResponseWriter, name, value string, maxAge int) {
 	http.SetCookie(w, &http.Cookie{Name: s.cookieName(name), Value: value, Path: "/", MaxAge: maxAge, HttpOnly: true, Secure: !s.Cfg.Local(), SameSite: http.SameSiteLaxMode})
+}
+
+func (s *Server) cookie(r *http.Request, name string) string {
+	c, err := r.Cookie(s.cookieName(name))
+	if err != nil {
+		return ""
+	}
+	return c.Value
 }
 
 // flash shows a message on the next page.

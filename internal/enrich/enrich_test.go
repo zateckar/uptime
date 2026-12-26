@@ -226,6 +226,12 @@ func TestRDAP(t *testing.T) {
 	if got := strings.Join(r.asked, " "); got != "a.b.example.co.uk b.example.co.uk example.co.uk" {
 		t.Errorf("asked for %s", got)
 	}
+	r.asked = nil
+	f.domain(f.add("https://" + strings.Repeat("x.", 60) + "example.net/"))
+	if len(r.asked) > 5 {
+		t.Errorf("%d questions about one name", len(r.asked))
+	}
+	r.asked = []string{"", "", ""}
 	f.now += 86000
 	f.domain(m)
 	if len(r.asked) != 3 {
