@@ -1,0 +1,46 @@
+<!doctype html>
+<html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>A. Console</title>
+<link rel="stylesheet" href="shared/base.css">
+<style>
+/* Admin console: tree, list, property sheet. Everything visible, nothing hidden. */
+:root { --font: Tahoma, "Segoe UI", Verdana, sans-serif; --size: 12px; --radius: 0px; --panel: #e3e5e1; --line: #b4b8b1; --ink: #14171a; --mute: #50565a; --accent: #0b4f8a; --gridline: #e3e5e1; --hi: #fff; --lo: #8b9088; }
+body { background: var(--panel); }
+#app { display: grid; grid-template: auto minmax(0, 1fr) auto / 210px minmax(0, 1fr); gap: 4px; padding: 4px; }
+.toolbar { grid-column: 1 / -1; display: flex; flex-wrap: wrap; gap: 4px; align-items: center; padding-bottom: 4px; border-bottom: 1px solid var(--lo); box-shadow: 0 1px var(--hi); }
+.toolbar .search { width: 230px; margin-left: auto; }
+button, select { background: var(--panel); border: 1px solid; border-color: var(--hi) var(--lo) var(--lo) var(--hi); outline-offset: 0; min-height: 26px; }
+button:hover { border-color: var(--hi) var(--lo) var(--lo) var(--hi); background: #edefeb; } button:active { border-color: var(--lo) var(--hi) var(--hi) var(--lo); }
+.go { background: var(--accent); }
+input { border-color: var(--lo) var(--hi) var(--hi) var(--lo); min-height: 26px; }
+.well { background: var(--bg); border: 1px solid; border-color: var(--lo) var(--hi) var(--hi) var(--lo); overflow: auto; }
+.tree { padding: 6px; } .tree ul { list-style: none; margin: 0; padding: 0 0 0 13px; } .tree > ul { padding: 0; }
+.tree li li { position: relative; } .tree li li::before { content: ""; position: absolute; left: -7px; top: -2px; height: 14px; width: 8px; border: dotted var(--lo); border-width: 0 0 1px 1px; } .tree li li + li::before { top: -10px; height: 22px; }
+.tree a, .tree b { display: flex; gap: 6px; padding: 2px 5px; font-weight: 400; color: var(--ink); text-decoration: none; } .tree a span { margin-left: auto; color: var(--mute); }
+.tree a[aria-current] { background: var(--accent); color: #fff; } .tree a[aria-current] * { color: #fff; }
+.right { display: grid; grid-template-rows: minmax(120px, 42%) minmax(0, 1fr); gap: 4px; min-height: 0; } .right.one { grid-template-rows: minmax(0, 1fr); }
+.items { width: 100%; } .items th { position: sticky; top: 0; background: var(--panel); font-weight: 400; border: 1px solid; border-color: var(--hi) var(--lo) var(--lo) var(--hi); z-index: 1; }
+.items th, .items td { padding: 3px 8px; white-space: nowrap; } .items .n { text-align: right; } .items td a { color: inherit; text-decoration: none; } .items tr { position: relative; } .items td:first-child a::after { content: ""; position: absolute; inset: 0; }
+.items tr:hover td { background: #eef3f7; } .items tr.on td, .items tr.on .st { background: var(--accent); color: #fff; }
+.sheet { display: flex; flex-direction: column; min-height: 0; padding: 2px 4px 4px; } .sheet h1 { font-size: 13px; padding: 2px 4px 6px; } .sheet h1 span { font-weight: 400; color: var(--mute); overflow-wrap: anywhere; }
+.tabs { flex: none; padding: 2px 2px 0; } .tabs a { background: var(--panel); border: 1px solid; border-color: var(--hi) var(--lo) transparent var(--hi); padding: 4px 10px; } .tabs a[aria-current] { background: var(--bg); margin: -2px 0 -1px -1px; padding-top: 6px; position: relative; border-left-color: var(--lo); }
+.page { background: var(--bg); border: 1px solid var(--lo); padding: 12px 14px; overflow: auto; flex: 1; } .two { max-width: 1100px; }
+.foot { grid-column: 1 / -1; display: flex; gap: 4px; } .foot span { border: 1px solid; border-color: var(--lo) var(--hi) var(--hi) var(--lo); padding: 2px 8px; } .foot span:first-child { flex: 1; }
+dialog h2 { background: var(--accent); color: #fff; font-size: 13px; padding: 7px 12px; } dialog { border: 2px solid; border-color: var(--hi) var(--lo) var(--lo) var(--hi); background: var(--panel); }
+@media (max-width: 760px) { #app { grid-template: none / minmax(0, 1fr); } .right { display: block; } .toolbar .search { margin: 0; width: 100%; } .items .opt { display: none; } }
+</style>
+<div id="app"></div>
+<script src="shared/mock.js"></script>
+<script>
+pane.overview = m => `<div class="bar">${ranges()}${legend()}</div>${chart(m, S.r, 1100, 190)}<div class="two">${timing(m)}${stats(m)}</div>`;
+mount(() => {
+  const ms_ = list(), m = current(), isView = S.v in VIEWS;
+  const node = (v, label, n = '') => `<li><a data-k="v${v}" href="${href({ v, m: '' })}" ${S.v === v ? 'aria-current="page"' : ''}>${label}${n === '' ? '' : `<span>${n}</span>`}</a></li>`;
+  return `<header class="toolbar"><button data-edit="0">Add monitor</button>${m && !isView ? act(m) : ''}${search()}${wsSelect()}</header>
+  <nav class="tree well" aria-label="Workspace"><ul><li><b>${S.ws}</b><ul>${node('all', 'All monitors', count('all'))}${Object.keys(ST).map(s => node(s, `<b class="st ${s}" style="padding:0"><i>${ST[s][0]}</i></b>${ST[s][1]}`, count(s))).join('')}</ul></li></ul><ul style="margin-top:8px"><li><b>Records</b><ul>${node('incidents', 'Incidents')}${node('log', 'Delivery log')}</ul></li></ul><ul style="margin-top:8px"><li><b>Settings</b><ul>${node('channels', 'Alert channels')}${node('members', 'Members')}</ul></li></ul></nav>
+  <main class="right ${isView || !m ? 'one' : ''}">${isView ? `<div class="well" style="padding:12px 14px"><h1 style="font-size:14px;margin-bottom:8px">${VIEWS[S.v]}</h1>${view[S.v]()}</div>` : !m ? `<div class="well" style="padding:0 14px">${nothing()}</div>` : `
+  <div class="well" data-keep="list"><table class="items"><thead><tr><th>Name</th><th>State</th><th class="n">Status</th><th class="n">Response</th><th class="n opt">24 h</th><th class="opt">Address</th></tr></thead><tbody>${ms_.map(x => `<tr class="${x === m ? 'on' : ''}"><td><a data-k="m${x.id}" href="${href({ m: x.id })}" ${x === m ? 'aria-current="true"' : ''}>${x.name}</a></td><td>${status(x)}</td><td class="n">${x.code || '–'}</td><td class="n">${latency(x)}</td><td class="n opt">${uptime(x, '24h')}</td><td class="opt">${x.method} ${esc(x.url)}</td></tr>`).join('')}</tbody></table></div>
+  <section class="sheet"><h1>${m.name} <span>${m.why ? m.why : esc(m.url)}</span></h1>${tabs()}<div class="page">${detail(m)}</div></section>`}</main>
+  <footer class="foot"><span>${ms_.length} monitors</span><span>${count('down')} down</span><span>Updated ${hm(NOW)}</span></footer>`;
+});
+</script>
+</html>

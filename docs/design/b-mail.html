@@ -1,0 +1,43 @@
+<!doctype html>
+<html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>B. Mail</title>
+<link rel="stylesheet" href="shared/base.css">
+<style>
+/* Mail client: attention-sorted list, and a reading pane that opens with a plain sentence. */
+:root { --font: "Segoe UI Variable Text", "Segoe UI", -apple-system, system-ui, sans-serif; --size: 13.5px; --radius: 6px; --panel: #e9eff0; --ink: #17262b; --mute: #54666c; --line: #d3dcde; --accent: #0a6570; --sel: #d3e8ea; --gridline: #e6ecee; }
+#app { display: grid; grid-template-columns: 208px 316px minmax(0, 1fr); }
+.side { background: var(--panel); padding: 14px 10px; display: flex; flex-direction: column; gap: 16px; overflow: auto; }
+.side .ws span { position: absolute; clip-path: inset(50%); } .side .ws, .side select { width: 100%; font-weight: 600; }
+.side nav a { display: flex; padding: 5px 10px; border-radius: 6px; color: var(--ink); text-decoration: none; } .side nav a span { margin-left: auto; color: var(--mute); } .side nav a[aria-current] { background: #fff; font-weight: 600; } .side nav a:hover { background: #f5f8f9; }
+.side hr { border: 0; border-top: 1px solid var(--line); margin: 8px 10px; }
+.msgs { border-right: 1px solid var(--line); overflow: auto; } .msgs .search { padding: 12px; position: sticky; top: 0; background: var(--bg); z-index: 1; }
+.msgs h2 { font-size: 12px; font-weight: 600; color: var(--mute); padding: 10px 16px 4px; }
+.msg { display: grid; grid-template-columns: 18px minmax(0, 1fr) auto; padding: 8px 16px 9px 12px; text-decoration: none; color: var(--ink); } .msg:hover { background: #f4f8f8; } .msg[aria-current] { background: var(--sel); }
+.msg b { font-weight: 600; } .msg small { grid-column: 2 / -1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; } .msg time { color: var(--mute); font-size: 12px; font-variant-numeric: tabular-nums; } .msg .st { font-size: 11px; line-height: 20px; } .msg:focus-visible { outline-offset: -2px; }
+.read { overflow: auto; } .in { max-width: 940px; padding: 22px 32px 40px; }
+.head { display: flex; flex-wrap: wrap; gap: 10px 24px; justify-content: space-between; align-items: start; } .head h1 { font: 600 23px/1.25 "Segoe UI Variable Display", "Segoe UI", system-ui, sans-serif; letter-spacing: -.01em; } .head p { color: var(--mute); margin-top: 3px; overflow-wrap: anywhere; } .acts { display: flex; gap: 6px; }
+.story { margin: 16px 0 6px; padding: 12px 16px; border-radius: 6px; background: var(--panel); max-width: 72ch; font-size: 15px; } .story.down { background: #fbe9e7; } .story.failing { background: #fdf1d8; }
+.tabs { border-bottom: 1px solid var(--line); margin: 12px 0 16px; } .tabs a { padding: 8px 12px; color: var(--mute); border-bottom: 2px solid transparent; } .tabs a[aria-current] { color: var(--ink); font-weight: 600; border-color: var(--accent); }
+@media (max-width: 1080px) and (min-width: 761px) { #app { grid-template-columns: 160px 260px minmax(0, 1fr); } .in { padding: 18px 20px; } }
+@media (max-width: 760px) { #app { display: block; } .msgs { max-height: 44vh; border-bottom: 1px solid var(--line); } .in { padding: 18px 16px; } .side nav { display: flex; overflow: auto; } .side nav a { white-space: nowrap; gap: 6px; } .side hr { display: none; } .side { gap: 8px; } }
+</style>
+<div id="app"></div>
+<script src="shared/mock.js"></script>
+<script>
+const story = m => ({
+  down: () => `Failing since ${m.since}. After three failures in a row, an incident opened at 14:22. <b>${m.why}.</b> DNS, TCP and TLS are normal, so the problem is in the application.`,
+  failing: () => `The last check failed: <b>${m.why.toLowerCase()}</b>. This is failure ${m.fails} of 3; no incident is open yet. The connection opened normally, but the server did not answer.`,
+  paused: () => 'Paused. No checks run and no alerts are sent until you resume it.',
+  up: () => m.certDays && m.certDays < 14 ? `Working normally, but <b>its certificate expires in ${m.certDays} days</b>. #ops-alerts was warned on 21 December.` : `Working normally. It answers in ${ms(total(m))}, and availability over 30 days is ${uptime(m, '30d')}.`,
+})[m.st]();
+mount(() => {
+  const all = list(), m = current(), isView = S.v in VIEWS;
+  const nav = (v, l, n = '') => `<a data-k="v${v}" href="${href({ v, m: '' })}" ${S.v === v ? 'aria-current="page"' : ''}>${l}<span>${n || ''}</span></a>`;
+  const needs = x => x.st === 'down' || x.st === 'failing' || x.st === 'up' && x.certDays && x.certDays < 14;
+  const row = x => `<a class="msg" data-k="m${x.id}" href="${href({ m: x.id, v: isView ? 'all' : S.v })}" ${x === m && !isView ? 'aria-current="true"' : ''}><span class="st ${x.st}" title="${ST[x.st][1]}"><i>${ST[x.st][0]}</i></span><b>${x.name}</b><time>${x.ago || latency(x)}</time><small>${x.why ? `<span class="st ${x.st}">${x.why}</span>` : needs(x) ? `<span class="st failing">Certificate expires in ${x.certDays} days</span>` : `<span style="color:var(--mute)">${host(x)}</span>`}</small></a>`;
+  const sec = (t, xs) => xs.length ? `<h2>${t}</h2>${xs.map(row).join('')}` : '';
+  return `<div class="side">${wsSelect()}<button class="go" data-edit="0">Add monitor</button><nav aria-label="Workspace">${nav('all', 'All monitors', count('all'))}${Object.keys(ST).map(s => nav(s, ST[s][1], count(s))).join('')}<hr>${nav('incidents', 'Incidents')}${nav('log', 'Delivery log')}<hr>${nav('channels', 'Alert channels')}${nav('members', 'Members')}</nav></div>
+  <div class="msgs" data-keep="list">${search('Filter monitors')}${all.length ? sec('Needs attention', all.filter(needs)) + sec('Working', all.filter(x => !needs(x) && x.st === 'up')) + sec('Paused', all.filter(x => x.st === 'paused')) : `<div style="padding:0 16px">${nothing()}</div>`}</div>
+  <main class="read"><div class="in">${isView ? `<div class="head"><h1>${VIEWS[S.v]}</h1></div><div style="margin-top:14px">${view[S.v]()}</div>` : !m ? '' : `<div class="head"><div><h1>${m.name}</h1><p>${m.method} ${esc(m.url)}</p></div><div class="acts">${act(m)}</div></div><p class="story ${m.st}">${story(m)}</p>${tabs()}${detail(m)}`}</div></main>`;
+});
+</script>
+</html>

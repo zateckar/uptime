@@ -1,0 +1,10 @@
+/monitor
+/monitor.exe
+*.db
+*.db-wal
+*.db-shm
+*.db.lock
+/monitor_key*
+/data/
+/.superpowers/
+/.claude/settings.local.json

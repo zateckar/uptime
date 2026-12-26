@@ -1,0 +1,64 @@
+/* Shared mechanics. Each design sets the variables and its own layout. */
+:root {
+  --bg: #fff; --panel: #f4f5f7; --ink: #1b1e23; --mute: #5a616b; --line: #d5d9df; --accent: #1f5fa8; --on-accent: #fff; --sel: #dce9f8;
+  --up: #17713a; --failing: #8a5a00; --down: #b3261e; --paused: #5a616b;
+  --p0: #257de0; --p1: #f47230; --p2: #00b894; --p3: #f2a600; --p4: #ee7fac;
+  --gridline: #e4e7eb; --radius: 4px; --font: "Segoe UI", system-ui, sans-serif; --size: 13px;
+}
+* { box-sizing: border-box; }
+html, body { height: 100%; margin: 0; }
+body { background: var(--bg); color: var(--ink); font: var(--size)/1.45 var(--font); }
+#app { height: 100%; }
+h1, h2, h3, p, dl, dd { margin: 0; }
+a { color: var(--accent); }
+button, input, select { font: inherit; color: inherit; }
+button, select, input { background: var(--bg); border: 1px solid var(--line); border-radius: var(--radius); padding: 4px 10px; min-height: 28px; }
+button { cursor: pointer; white-space: nowrap; }
+button:hover { border-color: var(--accent); }
+.go { background: var(--accent); border-color: var(--accent); color: var(--on-accent); }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+table { border-collapse: collapse; font-variant-numeric: tabular-nums; }
+th { text-align: left; font-weight: 600; }
+
+.st { white-space: nowrap; } .st i { font-style: normal; display: inline-block; width: 1.1em; }
+.st.up { color: var(--up); } .st.failing { color: var(--failing); } .st.down { color: var(--down); font-weight: 600; } .st.paused { color: var(--paused); }
+
+.scroll { overflow-x: auto; }
+.grid { width: 100%; } .grid th, .grid td { padding: 5px 12px 5px 0; border-bottom: 1px solid var(--line); white-space: nowrap; } .grid th { color: var(--mute); font-weight: 400; }
+.kv { margin-bottom: 14px; } .kv th { color: var(--mute); font-weight: 400; padding: 4px 24px 4px 0; vertical-align: top; white-space: nowrap; } .kv td { padding: 4px 0; overflow-wrap: anywhere; }
+.empty { color: var(--mute); padding: 16px 0; max-width: 60ch; }
+
+.bar { display: flex; flex-wrap: wrap; gap: 8px 20px; align-items: center; justify-content: space-between; margin-bottom: 6px; }
+.seg { display: inline-flex; border: 1px solid var(--line); border-radius: var(--radius); overflow: hidden; }
+.seg a { padding: 3px 10px; text-decoration: none; color: var(--ink); } .seg a + a { border-left: 1px solid var(--line); } .seg a[aria-current] { background: var(--accent); color: var(--on-accent); }
+.seg a:focus-visible, .tabs a:focus-visible { outline-offset: -2px; }
+.legend { display: flex; flex-wrap: wrap; gap: 14px; color: var(--mute); } .legend i { display: inline-block; width: 14px; height: 2px; margin-right: 6px; vertical-align: middle; }
+.k50 { background: var(--p0); } .k95 { background: var(--p1); } .legend .kbad { background: var(--down); height: 7px; width: 7px; }
+.chart { display: block; width: 100%; height: auto; } .chart text { fill: var(--mute); font-size: 11px; font-variant-numeric: tabular-nums; }
+.chart .grid { stroke: var(--gridline); } .chart path { fill: none; stroke-width: 2; stroke-linejoin: round; } .l50 { stroke: var(--p0); } .l95 { stroke: var(--p1); } .bad { fill: var(--down); }
+.b rect { fill: transparent; } .b line { stroke: var(--mute); visibility: hidden; } .b text { visibility: hidden; fill: var(--ink) !important; } .b:hover line, .b:hover text { visibility: visible; }
+
+.two { display: grid; grid-template-columns: minmax(0, 3fr) minmax(0, 2fr); gap: 12px 36px; margin-top: 14px; }
+.timing { width: 100%; align-self: start; } .timing caption { text-align: left; color: var(--mute); padding-bottom: 4px; } .timing th { font-weight: 400; width: 104px; } .timing td, .timing th { padding: 3px 0; } .timing .n { width: 64px; text-align: right; padding-right: 14px; white-space: nowrap; } .timing .sum > * { border-top: 1px solid var(--line); font-weight: 600; }
+.sw { display: inline-block; width: 9px; height: 9px; margin-right: 7px; border-radius: 2px; }
+.wf { position: relative; display: block; height: 10px; } .wf i { position: absolute; top: 0; height: 100%; min-width: 2px; border-radius: 0 2px 2px 0; box-shadow: 1px 0 0 var(--bg); }
+.p0 { background: var(--p0); } .p1 { background: var(--p1); } .p2 { background: var(--p2); } .p3 { background: var(--p3); } .p4 { background: var(--p4); }
+.stats div { display: flex; justify-content: space-between; gap: 12px; padding: 4px 0; border-bottom: 1px solid var(--line); } .stats dt { color: var(--mute); } .stats dd { font-variant-numeric: tabular-nums; }
+.tabs { display: flex; overflow: auto hidden; } .tabs a { white-space: nowrap; text-decoration: none; color: var(--ink); padding: 6px 12px; }
+.ws { display: inline-flex; gap: 8px; align-items: center; } .ws span { color: var(--mute); }
+.search input { width: 100%; }
+
+dialog { width: min(600px, calc(100vw - 24px)); max-height: calc(100vh - 24px); overflow: auto; padding: 0; border: 1px solid var(--line); border-radius: calc(var(--radius) * 2); background: var(--bg); color: var(--ink); box-shadow: 0 18px 50px rgb(0 0 0 / .35); }
+dialog::backdrop { background: rgb(10 15 25 / .4); }
+dialog h2 { font-size: 16px; padding: 14px 18px; background: var(--panel); border-bottom: 1px solid var(--line); }
+.fields { padding: 16px 18px; display: grid; gap: 12px; } .fields .row { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); gap: 12px; }
+.f { display: grid; gap: 3px; align-content: start; } .f input, .f select, fieldset input { width: 100%; } small { color: var(--mute); font-size: 12px; } fieldset { border: 1px solid var(--line); border-radius: var(--radius); margin: 0; padding: 8px 12px 10px; }
+.end { display: flex; justify-content: flex-end; gap: 8px; padding: 12px 18px; border-top: 1px solid var(--line); background: var(--panel); }
+#msg { position: fixed; left: 50%; bottom: 40px; transform: translateX(-50%); background: var(--ink); color: var(--bg); padding: 8px 14px; border-radius: var(--radius); visibility: hidden; max-width: 90vw; } #msg.on { visibility: visible; }
+
+@media (max-width: 760px) {
+  html, body, #app { height: auto; min-height: 100%; }
+  .two { grid-template-columns: minmax(0, 1fr); }
+  .fields .row { grid-auto-flow: row; }
+  button, select, input, .tabs a, .seg a { min-height: 36px; } .seg a { padding-top: 7px; }
+}

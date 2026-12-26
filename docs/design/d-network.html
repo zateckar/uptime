@@ -1,0 +1,35 @@
+<!doctype html>
+<html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>D. Network</title>
+<link rel="stylesheet" href="shared/base.css">
+<style>
+/* Network inspector: the waterfall is the main column; details slide in from the side. */
+:root { --font: "Segoe UI", -apple-system, system-ui, sans-serif; --size: 12.5px; --radius: 3px; --panel: #f0f0f7; --ink: #1e1d2b; --mute: #5d5b73; --line: #d6d5e3; --accent: #5140b5; --sel: #e4e0fa; --gridline: #e8e7f1; }
+#app { display: grid; grid-template: auto auto minmax(0, 1fr) auto / minmax(0, 1fr); } .top nav { min-width: 0; }
+.top { display: flex; flex-wrap: wrap; align-items: center; gap: 0 12px; background: var(--panel); border-bottom: 1px solid var(--line); padding: 0 10px; } .top nav { display: flex; overflow: auto; } .top nav a { padding: 9px 12px; color: var(--mute); text-decoration: none; white-space: nowrap; } .top nav a[aria-current] { color: var(--ink); box-shadow: inset 0 -2px var(--accent); } .top .ws { margin-left: auto; padding: 4px 0; }
+.filter { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; padding: 6px 10px; border-bottom: 1px solid var(--line); } .filter .search { width: 230px; } .chips { display: flex; flex-wrap: wrap; gap: 2px; } .chips a { padding: 4px 9px; border-radius: 3px; text-decoration: none; color: var(--ink); } .chips a[aria-current] { background: var(--sel); } .filter button { margin-left: auto; }
+.work { display: grid; grid-template-columns: minmax(0, 1fr); min-height: 0; } .work.open { grid-template-columns: minmax(300px, 40%) minmax(0, 1fr); } .tbl { overflow: auto; }
+.net { width: 100%; table-layout: fixed; } .net th { position: sticky; top: 0; z-index: 2; background: var(--panel); font-weight: 400; color: var(--mute); border-bottom: 1px solid var(--line); } .net th, .net td { padding: 0 10px; height: 29px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; } .net td { border-bottom: 1px solid var(--gridline); } .net tr { position: relative; } .net tbody tr:nth-child(even) { background: #fafafd; } .net tbody tr:hover { background: #f1effb; } .net tbody tr.on { background: var(--sel); }
+.net td a { color: inherit; text-decoration: none; } .net td:first-child a::after { content: ""; position: absolute; inset: 0; } .net .n { text-align: right; }
+.net .w { padding: 0 10px; } .scale { display: flex; justify-content: space-between; } td.w { background: repeating-linear-gradient(90deg, transparent 0 calc(25% - 1px), var(--gridline) calc(25% - 1px) 25%) 10px 0 / calc(100% - 20px) 100% no-repeat; } .over { position: relative; } .over::after { content: attr(data-over); position: absolute; right: 0; top: -4px; background: var(--bg); padding: 0 4px; color: var(--failing); }
+.drawer { border-left: 1px solid var(--line); overflow: auto; background: var(--bg); } .drawer header { padding: 10px 16px; display: flex; flex-wrap: wrap; gap: 6px 12px; justify-content: space-between; align-items: start; } .drawer h1 { font-size: 15px; } .drawer header p { color: var(--mute); overflow-wrap: anywhere; } .drawer .in { padding: 14px 16px; }
+.acts { display: flex; flex-wrap: wrap; gap: 5px; align-items: center; } .acts a { padding: 5px 8px; text-decoration: none; }
+.tabs { background: var(--panel); border: solid var(--line); border-width: 1px 0; } .tabs a { padding: 6px 10px; color: var(--mute); } .tabs a[aria-current] { color: var(--ink); box-shadow: inset 0 -2px var(--accent); }
+.foot { display: flex; flex-wrap: wrap; gap: 4px 20px; padding: 5px 12px; background: var(--panel); border-top: 1px solid var(--line); color: var(--mute); } .key { display: flex; gap: 12px; margin-left: auto; flex-wrap: wrap; }
+@media (max-width: 1000px) { .work.open { grid-template-columns: minmax(0, 1fr); } .work.open .tbl { display: none; } }
+@media (max-width: 760px) { .net .opt { display: none; } .top .ws { margin: 0; } .filter .search { width: 100%; } }
+</style>
+<div id="app"></div>
+<script src="shared/mock.js"></script>
+<script>
+mount(() => {
+  const isView = S.v in VIEWS, xs = list(), m = S.m && !isView ? xs.find(x => x.id == S.m) : null, max = 1000;
+  const nav = (v, l, on) => `<a data-k="v${v}" href="${href({ v, m: '' })}" ${on ? 'aria-current="page"' : ''}>${l}</a>`;
+  const wide = !m;
+  return `<header class="top"><nav aria-label="Workspace">${nav('all', 'Monitors', !isView)}${Object.entries(VIEWS).map(([v, l]) => nav(v, l, S.v === v)).join('')}</nav>${wsSelect()}</header>
+  ${isView ? '<div></div>' : `<div class="filter">${search()}<nav class="chips" aria-label="State">${['all', ...Object.keys(ST)].map(s => `<a data-k="s${s}" href="${href({ v: s, m: '' })}" ${S.v === s ? 'aria-current="true"' : ''}>${s === 'all' ? 'All' : ST[s][1]} ${count(s)}</a>`).join('')}</nav><button class="go" data-edit="0">Add monitor</button></div>`}
+  <div class="work ${m ? 'open' : ''}">${isView ? `<main style="padding:16px;overflow:auto"><h1 style="font-size:17px;margin-bottom:10px">${VIEWS[S.v]}</h1>${view[S.v]()}</main>` : `<main class="tbl" data-keep="list">${xs.length ? `<table class="net"><colgroup><col style="width:${wide ? 170 : 150}px"><col style="width:82px">${wide ? '<col class="opt" style="width:58px"><col class="opt" style="width:66px"><col class="opt" style="width:76px"><col class="opt" style="width:210px">' : ''}<col style="width:76px"><col></colgroup><thead><tr><th>Name</th><th>State</th>${wide ? '<th class="opt n">Status</th><th class="opt">Method</th><th class="opt n">24 h</th><th class="opt">Host</th>' : ''}<th class="n">Time</th><th class="w">${wide ? '<div class="scale"><span>0</span><span>250 ms</span><span>500 ms</span><span>750 ms</span><span>1 s</span></div>' : 'Waterfall'}</th></tr></thead><tbody>${xs.map(x => `<tr class="${x === m ? 'on' : ''}"><td><a data-k="m${x.id}" href="${href({ m: x.id })}">${x.name}</a></td><td>${status(x)}</td>${wide ? `<td class="opt n">${x.code || '–'}</td><td class="opt">${x.method}</td><td class="opt n">${uptime(x, '24h')}</td><td class="opt">${host(x)}</td>` : ''}<td class="n">${latency(x)}</td><td class="w">${x.st === 'paused' ? '' : `<div ${total(x) > max ? 'class="over" data-over="timed out at 10 s"' : ''}>${waterfall(x, max)}</div>`}</td></tr>`).join('')}</tbody></table>` : `<div style="padding:0 14px">${nothing()}</div>`}</main>`}
+  ${m ? `<aside class="drawer" aria-label="Monitor details"><header><div><h1>${m.name}</h1><p>${m.why ? `<span class="st ${m.st}">${m.why}</span><br>` : ''}${m.method} ${esc(m.url)}</p></div><div class="acts">${act(m)}<a href="${href({ m: '' })}">Close</a></div></header>${tabs()}<div class="in">${detail(m)}</div></aside>` : ''}</div>
+  <footer class="foot"><span>${count('all')} monitors</span><span>${count('down')} down</span><span>Updated ${hm(NOW)}</span><span class="key">${PH.map((p, i) => `<span><i class="sw p${i}"></i>${p}</span>`).join('')}</span></footer>`;
+});
+</script>
+</html>

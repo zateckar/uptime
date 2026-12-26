@@ -1,0 +1,35 @@
+<!doctype html>
+<html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>C. Performance</title>
+<link rel="stylesheet" href="shared/base.css">
+<style>
+/* Task manager: every monitor is a small graph; the chosen one fills the window. */
+:root { color-scheme: dark; --font: "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif; --radius: 5px; --bg: #1f2733; --panel: #283242; --ink: #eaf0f7; --mute: #a3b1c2; --line: #3b485b; --accent: #6db3f8; --on-accent: #0f1a28; --sel: #34435a; --gridline: #323e50;
+  --up: #63c98a; --failing: #f0bd57; --down: #ff8f86; --paused: #a3b1c2; --p0: #338ced; --p1: #e76624; --p2: #00a888; --p3: #d28e05; --p4: #e24d8b; }
+#app { display: grid; grid-template: auto minmax(0, 1fr) / 268px minmax(0, 1fr); }
+.top { grid-column: 1 / -1; display: flex; flex-wrap: wrap; gap: 6px 16px; align-items: center; padding: 8px 14px; background: var(--panel); } .top nav { display: flex; gap: 2px; overflow: auto; } .top nav a { color: var(--mute); text-decoration: none; padding: 5px 10px; border-radius: 5px; white-space: nowrap; } .top nav a[aria-current] { color: var(--ink); background: var(--sel); } .top .ws { margin-left: auto; }
+.rail { overflow: auto; padding: 8px; border-right: 1px solid var(--line); } .rail .search { padding: 2px 2px 8px; }
+.tile { display: grid; grid-template-columns: 74px minmax(0, 1fr); gap: 0 12px; padding: 7px 8px; border-radius: 5px; color: var(--ink); text-decoration: none; align-items: center; } .tile:hover { background: var(--panel); } .tile[aria-current] { background: var(--sel); }
+.tile b { font-weight: 600; font-size: 14px; display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.spark { width: 74px; height: 42px; border: 1px solid var(--p0); background: #1a212c; } .spark path { fill: rgb(51 140 237 / .28); stroke: var(--p0); stroke-width: 1.4; vector-effect: non-scaling-stroke; }
+.tile.down .spark { border-color: var(--down); } .tile.down .spark path { fill: rgb(255 143 134 / .25); stroke: var(--down); } .tile.failing .spark { border-color: var(--failing); } .tile.failing .spark path { fill: rgb(240 189 87 / .22); stroke: var(--failing); } .tile.paused .spark { border-style: dashed; border-color: var(--mute); } .tile.paused .spark path { opacity: .25; }
+.main { overflow: auto; padding: 18px 26px 30px; } .hd { display: flex; flex-wrap: wrap; gap: 4px 20px; align-items: baseline; justify-content: space-between; } .hd h1 { font: 400 28px/1.2 "Segoe UI Variable Display", "Segoe UI", system-ui, sans-serif; } .hd p { color: var(--mute); overflow-wrap: anywhere; }
+.line { display: flex; flex-wrap: wrap; gap: 8px 14px; align-items: center; justify-content: space-between; margin: 6px 0 12px; } .line div { display: flex; gap: 6px; }
+.tabs { margin-bottom: 14px; border-bottom: 1px solid var(--line); } .tabs a { color: var(--mute); } .tabs a[aria-current] { color: var(--ink); box-shadow: inset 0 -2px var(--accent); }
+.plot { border: 1px solid var(--p0); background: #1a212c; padding: 4px; } .area { fill: rgb(51 140 237 / .2) !important; }
+.nums { display: grid; grid-template-columns: repeat(4, auto) minmax(260px, 1.2fr); gap: 14px 34px; margin-top: 16px; } .nums dt { color: var(--mute); } .nums dd { font-size: 23px; line-height: 1.25; font-variant-numeric: tabular-nums; white-space: nowrap; } .nums .timing { font-size: 12.5px; }
+@media (max-width: 1150px) { .nums { grid-template-columns: repeat(4, auto); } .nums .timing { grid-column: 1 / -1; } }
+@media (max-width: 760px) { #app { display: block; } .rail { display: flex; border-bottom: 1px solid var(--line); } .rail .search { display: none; } .tile { flex: 0 0 220px; } .main { padding: 14px; } .nums { grid-template-columns: 1fr 1fr; } .top .ws { margin: 0; } }
+</style>
+<div id="app"></div>
+<script src="shared/mock.js"></script>
+<script>
+mount(() => {
+  const m = current(), isView = S.v in VIEWS;
+  const nav = (v, l) => `<a data-k="v${v}" href="${href({ v, m: '' })}" ${S.v === v ? 'aria-current="page"' : ''}>${l}</a>`;
+  return `<header class="top"><nav aria-label="Workspace">${nav('all', 'Performance')}${Object.entries(VIEWS).map(([v, l]) => nav(v, l)).join('')}</nav>${wsSelect()}<button class="go" data-edit="0">Add monitor</button></header>
+  <aside class="rail" data-keep="list" aria-label="Monitors">${search('Filter monitors')}${list().map(x => `<a class="tile ${x.st}" data-k="m${x.id}" href="${href({ m: x.id, v: isView ? 'all' : S.v })}" ${x === m && !isView ? 'aria-current="true"' : ''}>${spark(x)}<span><b>${x.name}</b>${x.st === 'up' ? `<span style="color:var(--mute)">${x.code}, ${latency(x)}</span>` : status(x)}</span></a>`).join('') || nothing()}</aside>
+  <main class="main">${isView ? `<div class="hd"><h1>${VIEWS[S.v]}</h1></div><div style="margin-top:14px">${view[S.v]()}</div>` : !m ? '' : `<div class="hd"><h1>${m.name}</h1><p>${m.method} ${esc(m.url)}</p></div><div class="line"><span>${status(m)}${m.why ? ', ' + m.why.toLowerCase() : ''}</span><div>${act(m)}</div></div>${tabs()}
+  ${S.t !== 'overview' ? detail(m) : `<div class="bar">${ranges()}${legend()}</div><div class="plot">${chart(m, S.r, 1000, 330)}</div><div class="nums">${[['Response', latency(m)], ['Availability', uptime(m, S.r)], ['95th percentile', median(m, S.r, 'p95')], ['Certificate', m.certDays ? m.certDays + ' days' : 'None']].map(([k, v]) => `<dl><dt>${k}</dt><dd>${v}</dd></dl>`).join('')}${timing(m)}</div>`}`}</main>`;
+});
+</script>
+</html>
