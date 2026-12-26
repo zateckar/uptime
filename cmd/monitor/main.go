@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"log"
 	"net"
 	"net/http"
@@ -31,7 +32,10 @@ const usage = `Usage: monitor [command]
 
   serve              run the app (default)
   healthcheck        exit with 0 if the app answers
-  backup FILE        copy the database to FILE; the app may keep running
+  backup FILE        copy the database to FILE, or to standard output if FILE is -; the app may keep running
+  restore FILE       replace the database with a backup, read from standard input if FILE is -; stop the app first
+  reset-password USER
+                     give a user a new password and end their sessions; the app may keep running
   rotate-key         encrypt all secrets with MONITOR_NEW_KEY or MONITOR_NEW_KEY_FILE; stop the app first
 `
 
@@ -52,7 +56,13 @@ func main() {
 	case args[0] == "healthcheck" && len(args) == 1:
 		err = healthcheck(os.Getenv)
 	case args[0] == "backup" && len(args) == 2:
-		err = store.Backup(ctx, dbPath(os.Getenv), args[1])
+		err = backup(ctx, os.Getenv, args[1], os.Stdout)
+	case args[0] == "restore" && len(args) == 2:
+		if err = restore(ctx, os.Getenv, args[1], os.Stdin); err == nil {
+			fmt.Println("The backup is restored. Start the app; everyone needs to sign in again.")
+		}
+	case args[0] == "reset-password" && len(args) == 2:
+		err = resetPassword(ctx, os.Getenv, args[1])
 	case args[0] == "rotate-key" && len(args) == 1:
 		err = rotateKey(ctx, os.Getenv)
 	default:
@@ -96,12 +106,70 @@ func healthcheck(getenv func(string) string) error {
 	return nil
 }
 
-func rotateKey(ctx context.Context, getenv func(string) string) error {
-	oldKey, err := config.ReadKey(getenv, "MONITOR_KEY")
+func backup(ctx context.Context, getenv func(string) string, target string, stdout io.Writer) error {
+	if target == "-" {
+		return store.BackupTo(ctx, dbPath(getenv), stdout)
+	}
+	return store.Backup(ctx, dbPath(getenv), target)
+}
+
+func readBox(getenv func(string) string, name string) (*secret.Box, error) {
+	key, err := config.ReadKey(getenv, name)
+	if err != nil {
+		return nil, err
+	}
+	return secret.New(key)
+}
+
+func restore(ctx context.Context, getenv func(string) string, source string, stdin io.Reader) error {
+	box, err := readBox(getenv, "MONITOR_KEY")
 	if err != nil {
 		return err
 	}
-	newKey, err := config.ReadKey(getenv, "MONITOR_NEW_KEY")
+	if source != "-" {
+		f, err := os.Open(source)
+		if err != nil {
+			return err
+		}
+		defer f.Close()
+		stdin = f
+	}
+	path := dbPath(getenv)
+	lock, err := lockFile(path + ".lock")
+	if err != nil {
+		return err
+	}
+	defer lock.Close()
+	return store.Restore(ctx, path, stdin, box)
+}
+
+func resetPassword(ctx context.Context, getenv func(string) string, login string) error {
+	box, err := readBox(getenv, "MONITOR_KEY")
+	if err != nil {
+		return err
+	}
+	path := dbPath(getenv)
+	if _, err := os.Stat(path); err != nil {
+		return err
+	}
+	db, err := store.Open(path, box)
+	if err != nil {
+		return err
+	}
+	defer db.Close()
+	password, err := (&auth.Auth{DB: db, Box: box}).ResetPassword(ctx, login)
+	if err == nil {
+		fmt.Printf("New password for %s: %s\nSign in and change it on the Account page.\n", login, password)
+	}
+	return err
+}
+
+func rotateKey(ctx context.Context, getenv func(string) string) error {
+	old, err := readBox(getenv, "MONITOR_KEY")
+	if err != nil {
+		return err
+	}
+	new, err := readBox(getenv, "MONITOR_NEW_KEY")
 	if err != nil {
 		return err
 	}
@@ -114,14 +182,6 @@ func rotateKey(ctx context.Context, getenv func(string) string) error {
 		return err
 	}
 	defer lock.Close()
-	old, err := secret.New(oldKey)
-	if err != nil {
-		return err
-	}
-	new, err := secret.New(newKey)
-	if err != nil {
-		return err
-	}
 	db, err := store.Open(path, old)
 	if err != nil {
 		return err

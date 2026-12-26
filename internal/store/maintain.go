@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"strings"
 
@@ -30,6 +31,87 @@ func Backup(ctx context.Context, path, target string) error {
 		return err
 	}
 	return os.Chmod(target, 0o600)
+}
+
+// BackupTo writes a consistent copy of the database at path to w.
+func BackupTo(ctx context.Context, path string, w io.Writer) error {
+	tmp := path + ".backup"
+	os.Remove(tmp) // left behind if an earlier backup was killed
+	if err := Backup(ctx, path, tmp); err != nil {
+		return err
+	}
+	defer os.Remove(tmp)
+	f, err := os.Open(tmp)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	_, err = io.Copy(w, f)
+	return err
+}
+
+// Restore replaces the database at path with the backup in r. The database is
+// untouched unless the backup is complete and box holds its key. Nothing else
+// may use the database meanwhile.
+func Restore(ctx context.Context, path string, r io.Reader, box *secret.Box) error {
+	tmp := path + ".restore"
+	clean := func() {
+		for _, s := range []string{"", "-wal", "-shm", "-journal"} {
+			os.Remove(tmp + s)
+		}
+	}
+	clean()
+	defer clean()
+	f, err := os.OpenFile(tmp, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+	if err != nil {
+		return err
+	}
+	_, err = io.Copy(f, r)
+	if err := errors.Join(err, f.Sync(), f.Close()); err != nil {
+		return err
+	}
+	if err := verify(ctx, tmp, box); errors.Is(err, ErrWrongKey) {
+		return err
+	} else if err != nil {
+		return fmt.Errorf("this is not a complete backup. Nothing was changed: %w", err)
+	}
+	// An old log must not be applied to the new file.
+	for _, s := range []string{"-wal", "-shm"} {
+		if err := os.Remove(path + s); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+	}
+	return os.Rename(tmp, path)
+}
+
+func verify(ctx context.Context, path string, box *secret.Box) error {
+	db, err := open(path, "&mode=ro", 1)
+	if err != nil {
+		return err
+	}
+	var v int
+	var ok string
+	err = db.QueryRowContext(ctx, "PRAGMA user_version").Scan(&v)
+	if err == nil && v == 0 {
+		err = errors.New("it does not contain this app's data")
+	}
+	if err == nil {
+		err = db.QueryRowContext(ctx, "PRAGMA integrity_check").Scan(&ok)
+	}
+	db.Close()
+	if err == nil && ok != "ok" {
+		err = errors.New(ok)
+	}
+	if err != nil {
+		return err
+	}
+	d, err := Open(path, box)
+	if err != nil {
+		return err
+	}
+	// Sessions that were ended after the backup must not come back.
+	_, err = d.W.ExecContext(ctx, "DELETE FROM sessions")
+	return errors.Join(err, d.Close())
 }
 
 // secrets lists every encrypted column: its purpose, and the expressions for

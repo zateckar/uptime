@@ -32,6 +32,7 @@ var (
 
 const (
 	minPassword    = 12
+	maxLogin       = 100
 	throttleWindow = 15 * time.Minute
 	throttleMax    = 10
 )
@@ -89,13 +90,24 @@ func (a *Auth) derive(password string, salt []byte, iter int) []byte {
 	return k
 }
 
-func (a *Auth) hash(userID int64, password string) []byte {
+// Hash is a hashed password that is not yet encrypted for its user.
+type Hash struct{ s string }
+
+// HashPassword checks and hashes a new password. It is slow, so call it
+// before opening a transaction.
+func (a *Auth) HashPassword(password string) (Hash, error) {
+	if utf8.RuneCountInString(password) < minPassword {
+		return Hash{}, ErrWeakPassword
+	}
 	salt := make([]byte, 16)
 	rand.Read(salt)
 	iter := a.iterations()
 	enc := base64.RawStdEncoding.EncodeToString
-	s := fmt.Sprintf("v1$%d$%s$%s", iter, enc(salt), enc(a.derive(password, salt, iter)))
-	return a.Box.Seal("password", strconv.FormatInt(userID, 10), []byte(s))
+	return Hash{fmt.Sprintf("v1$%d$%s$%s", iter, enc(salt), enc(a.derive(password, salt, iter)))}, nil
+}
+
+func (a *Auth) seal(userID int64, h Hash) []byte {
+	return a.Box.Seal("password", strconv.FormatInt(userID, 10), []byte(h.s))
 }
 
 func (a *Auth) verify(userID int64, sealed []byte, password string) bool {
@@ -117,13 +129,10 @@ func (a *Auth) verify(userID int64, sealed []byte, password string) bool {
 }
 
 // CreateLocal adds a user who signs in with a password.
-func (a *Auth) CreateLocal(tx *sql.Tx, name, login, password string, admin bool) (int64, error) {
+func (a *Auth) CreateLocal(tx *sql.Tx, name, login string, h Hash, admin bool) (int64, error) {
 	name, login = strings.TrimSpace(name), strings.TrimSpace(login)
-	if name == "" || login == "" || len(name) > 100 || len(login) > 100 {
+	if name == "" || login == "" || len(name) > 100 || len(login) > maxLogin {
 		return 0, errors.New("Enter a name and a user name of up to 100 characters.")
-	}
-	if utf8.RuneCountInString(password) < minPassword {
-		return 0, ErrWeakPassword
 	}
 	var taken bool
 	if err := tx.QueryRow("SELECT EXISTS(SELECT 1 FROM users WHERE login=?)", login).Scan(&taken); err != nil {
@@ -137,13 +146,16 @@ func (a *Auth) CreateLocal(tx *sql.Tx, name, login, password string, admin bool)
 		return 0, err
 	}
 	id, _ := r.LastInsertId()
-	_, err = tx.Exec("UPDATE users SET pw=? WHERE id=?", a.hash(id, password), id)
+	_, err = tx.Exec("UPDATE users SET pw=? WHERE id=?", a.seal(id, h), id)
 	return id, err
 }
 
 // Login checks a password. Failures are counted per user name.
 func (a *Auth) Login(ctx context.Context, login, password string) (User, error) {
 	login = strings.TrimSpace(login)
+	if len(login) > maxLogin { // nobody has such a name, so do not remember it
+		return User{}, ErrBadLogin
+	}
 	key := strings.ToLower(login)
 	if !a.attempt(key) {
 		return User{}, ErrThrottled
@@ -211,12 +223,39 @@ func (a *Auth) SetPassword(ctx context.Context, userID int64, old, new string, k
 	if !a.verify(userID, pw, old) {
 		return errors.New("The current password is wrong.")
 	}
-	sealed := a.hash(userID, new)
+	h, err := a.HashPassword(new)
+	if err != nil {
+		return err
+	}
 	return a.DB.Tx(ctx, func(tx *sql.Tx) error {
-		if _, err := tx.Exec("UPDATE users SET pw=? WHERE id=?", sealed, userID); err != nil {
+		if _, err := tx.Exec("UPDATE users SET pw=? WHERE id=?", a.seal(userID, h), userID); err != nil {
 			return err
 		}
 		_, err := tx.Exec("DELETE FROM sessions WHERE user_id=? AND hash<>?", userID, keep)
+		return err
+	})
+}
+
+// ResetPassword gives a local user a new random password and ends their sessions.
+func (a *Auth) ResetPassword(ctx context.Context, login string) (string, error) {
+	password := rand.Text()
+	h, err := a.HashPassword(password)
+	if err != nil {
+		return "", err
+	}
+	return password, a.DB.Tx(ctx, func(tx *sql.Tx) error {
+		var id int64
+		err := tx.QueryRow("SELECT id FROM users WHERE login=? AND pw IS NOT NULL", strings.TrimSpace(login)).Scan(&id)
+		if errors.Is(err, sql.ErrNoRows) {
+			return errors.New("no user with a password has this user name")
+		}
+		if err != nil {
+			return err
+		}
+		if _, err := tx.Exec("UPDATE users SET pw=? WHERE id=?", a.seal(id, h), id); err != nil {
+			return err
+		}
+		_, err = tx.Exec("DELETE FROM sessions WHERE user_id=?", id)
 		return err
 	})
 }

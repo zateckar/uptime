@@ -7,6 +7,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -38,11 +39,52 @@ func setup(t *testing.T) (*Auth, *clock, string) {
 
 const pw = "correct horse battery"
 
+func hashed(t *testing.T, a *Auth, password string) Hash {
+	t.Helper()
+	h, err := a.HashPassword(password)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return h
+}
+
+func TestLongNamesAreNotRemembered(t *testing.T) {
+	a, _, _ := setup(t)
+	if _, err := a.Login(ctx, strings.Repeat("x", 101), pw); err != ErrBadLogin {
+		t.Error(err)
+	}
+	if len(a.attempts) != 0 {
+		t.Error("a name nobody can have is kept in memory")
+	}
+}
+
+func TestResetPassword(t *testing.T) {
+	a, _, _ := setup(t)
+	id := addUser(t, a, "alex")
+	token, _ := a.StartSession(ctx, id, "test")
+	fresh, err := a.ResetPassword(ctx, " Alex ")
+	if err != nil || len(fresh) < 20 {
+		t.Fatal(fresh, err)
+	}
+	if _, _, err := a.Session(ctx, token); err != ErrNoSession {
+		t.Errorf("old session: %v", err)
+	}
+	if _, err := a.Login(ctx, "alex", pw); err != ErrBadLogin {
+		t.Errorf("old password: %v", err)
+	}
+	if u, err := a.Login(ctx, "alex", fresh); err != nil || u.ID != id {
+		t.Errorf("new password: %v", err)
+	}
+	if _, err := a.ResetPassword(ctx, "nobody"); err == nil {
+		t.Error("reset the password of an unknown user")
+	}
+}
+
 func addUser(t *testing.T, a *Auth, login string) int64 {
 	t.Helper()
 	var id int64
 	if err := a.DB.Tx(ctx, func(tx *sql.Tx) (err error) {
-		id, err = a.CreateLocal(tx, "User "+login, login, pw, false)
+		id, err = a.CreateLocal(tx, "User "+login, login, hashed(t, a, pw), false)
 		return
 	}); err != nil {
 		t.Fatal(err)
@@ -76,11 +118,11 @@ func TestPassword(t *testing.T) {
 	if _, err := a.Login(ctx, "nobody", pw); err != ErrBadLogin {
 		t.Errorf("unknown user: %v", err)
 	}
-	err := a.DB.Tx(ctx, func(tx *sql.Tx) error { _, err := a.CreateLocal(tx, "B", "b", "elevenchars", false); return err })
+	_, err := a.HashPassword("elevenchars")
 	if err != ErrWeakPassword {
 		t.Errorf("short password: %v", err)
 	}
-	err = a.DB.Tx(ctx, func(tx *sql.Tx) error { _, err := a.CreateLocal(tx, "B", "ALEX", pw, false); return err })
+	err = a.DB.Tx(ctx, func(tx *sql.Tx) error { _, err := a.CreateLocal(tx, "B", "ALEX", hashed(t, a, pw), false); return err })
 	if err != ErrLoginTaken {
 		t.Errorf("taken login: %v", err)
 	}

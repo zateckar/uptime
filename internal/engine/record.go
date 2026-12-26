@@ -81,14 +81,18 @@ func (e *Engine) now() time.Time {
 func (e *Engine) Record(ctx context.Context, m monitors.Monitor, r probe.Result) error {
 	alerts := false
 	err := e.DB.Tx(ctx, func(tx *sql.Tx) error {
-		cur := m
-		var active bool
-		err := tx.QueryRowContext(ctx, `SELECT url,method,expect,keyword,redirects,timeout,threshold,cert_days,paused IS NULL AND deleted IS NULL FROM monitors WHERE id=?`, m.ID).
-			Scan(&cur.URL, &cur.Method, &cur.Expect, &cur.Keyword, &cur.Redirects, &cur.Timeout, &cur.Threshold, &cur.CertDays, &active)
-		if errors.Is(err, sql.ErrNoRows) || err == nil && (!active || !cur.SameTarget(m)) {
+		cur, err := e.Repo.ActiveTx(ctx, tx, m.ID)
+		if errors.Is(err, monitors.ErrNotFound) || err == nil && !cur.SameTarget(m) {
 			return nil
 		}
 		if err != nil {
+			return err
+		}
+		last, err := newest(ctx, tx, m.ID)
+		if err != nil {
+			return err
+		}
+		if err := endUnwatched(tx, cur, last, r.Check.At); err != nil {
 			return err
 		}
 		if err := e.Trends.Append(ctx, tx, m.ID, r.Check); err != nil {
@@ -105,6 +109,27 @@ func (e *Engine) Record(ctx context.Context, m monitors.Monitor, r probe.Result)
 	if err == nil && alerts && e.Wake != nil {
 		e.Wake()
 	}
+	return err
+}
+
+// endUnwatched ends an outage that never became an incident if no checks ran
+// for a while since, because the app was off. Nobody knows what happened then,
+// so failures from before and after are not added up.
+func endUnwatched(tx *sql.Tx, m monitors.Monitor, last, at int64) error {
+	o, err := scanOutage(tx.QueryRow(outageSQL+" WHERE monitor_id=? AND ended IS NULL AND opened IS NULL", m.ID))
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if last < o.Started { // that check has expired
+		last = o.Started + int64(o.Fails-1)*int64(m.Every)
+	}
+	if at-last <= missed(m.Every) {
+		return nil
+	}
+	_, err = tx.Exec("UPDATE outages SET ended=? WHERE id=?", last+int64(m.Every), o.ID)
 	return err
 }
 

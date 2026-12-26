@@ -10,7 +10,7 @@ import (
 	"net/url"
 	"path/filepath"
 
-	_ "github.com/mattn/go-sqlite3"
+	"github.com/mattn/go-sqlite3"
 
 	"monitor/internal/secret"
 )
@@ -22,13 +22,21 @@ const version = 1
 
 var ErrWrongKey = errors.New("the encryption key does not match this database. Use the key it was created with")
 
+// The image has no directory for temporary files, so SQLite keeps them in memory.
+func init() {
+	sql.Register("monitor", &sqlite3.SQLiteDriver{ConnectHook: func(c *sqlite3.SQLiteConn) error {
+		_, err := c.Exec("PRAGMA temp_store=MEMORY", nil)
+		return err
+	}})
+}
+
 // DB has one connection for writing and a pool for reading.
 type DB struct{ R, W *sql.DB }
 
 func open(path, extra string, conns int) (*sql.DB, error) {
 	p := filepath.ToSlash(path)
 	dsn := "file:" + (&url.URL{Path: p}).EscapedPath() + "?_foreign_keys=1&_busy_timeout=5000&_synchronous=NORMAL" + extra
-	db, err := sql.Open("sqlite3", dsn)
+	db, err := sql.Open("monitor", dsn)
 	if err == nil {
 		db.SetMaxOpenConns(conns)
 		db.SetMaxIdleConns(conns)

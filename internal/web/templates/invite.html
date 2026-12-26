@@ -1,4 +1,5 @@
 {{define "content"}}{{with .D}}<div class="body">{{template "error" .Err}}<p>You are invited to the workspace “{{.WorkspaceName}}” as {{.RoleText}}.{{with .Email}} The invitation is for {{.}}, signed in with single sign-on.{{end}}</p></div>
-{{if $.User.ID}}<form method="post" action="/invite/{{.Token}}"><div class="body"><p>You are signed in as {{$.User.Name}}.</p></div><div class="end"><button class="go">Join workspace</button></div></form>
+{{if and $.User.ID .Other}}<div class="body"><p>You are signed in as {{$.User.Name}}, which is a different account.</p></div>{{with .SSO}}<div class="end"><a class="btn go" href="{{$.D.SSOLink}}">{{.}}</a></div>{{end}}
+{{else if $.User.ID}}<form method="post" action="/invite/{{.Token}}"><div class="body"><p>You are signed in as {{$.User.Name}}.</p></div><div class="end"><button class="go">Join workspace</button></div></form>
 {{else}}{{if .Fields}}<form method="post" action="/invite/{{.Token}}"><div class="body">{{range .Fields}}{{template "field" .}}{{end}}</div><div class="end"><button class="go">Create account and join</button></div></form>{{end}}
 <div class="end"><span>Already have an account?</span><a class="btn" href="{{.LoginLink}}">Sign in</a>{{with .SSO}}<a class="btn" href="{{$.D.SSOLink}}">{{.}}</a>{{end}}</div>{{end}}{{end}}{{end}}

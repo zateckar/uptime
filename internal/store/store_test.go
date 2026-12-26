@@ -2,6 +2,7 @@ package store
 
 import (
 	"bytes"
+	"database/sql"
 	"errors"
 	"path/filepath"
 	"testing"
@@ -91,6 +92,13 @@ func TestPragmas(t *testing.T) {
 		var got string
 		if err := d.W.QueryRow("PRAGMA " + q).Scan(&got); err != nil || got != want {
 			t.Errorf("%s = %q (%v), want %s", q, got, err, want)
+		}
+	}
+	// The image has no directory for temporary files.
+	for name, c := range map[string]*sql.DB{"write": d.W, "read": d.R} {
+		var got int
+		if err := c.QueryRow("PRAGMA temp_store").Scan(&got); err != nil || got != 2 {
+			t.Errorf("%s connection: temp_store = %d (%v), want 2 (memory)", name, got, err)
 		}
 	}
 }

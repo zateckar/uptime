@@ -171,6 +171,7 @@ func (s *Server) monitorDetail(ctx context.Context, u ctxUser, d *monitorData, r
 	if err != nil {
 		return err
 	}
+	engine.MarkGaps(bs, m.Every, c.now)
 	start := c.now - rg.Span
 	outs, err := s.Engine.OutagesSince(ctx, m.ID, start)
 	if err != nil {

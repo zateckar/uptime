@@ -16,6 +16,7 @@ type job struct {
 	every          time.Duration
 	due            time.Time
 	running, again bool
+	removed        bool // forget it when its running check ends
 }
 
 type sched struct {
@@ -122,6 +123,9 @@ func (e *Engine) finish(id int64) {
 	e.mu.Lock()
 	if j := e.jobs[id]; j != nil {
 		j.running = false
+		if j.removed {
+			delete(e.jobs, id)
+		}
 		j.due = slot(id, j.every, e.now())
 		if j.again {
 			j.again, j.due = false, e.now()
@@ -135,7 +139,12 @@ func (e *Engine) finish(id int64) {
 func (e *Engine) CheckNow(id int64) {
 	e.init()
 	e.mu.Lock()
-	if j := e.jobs[id]; j != nil {
+	if e.jobs[id] == nil { // the list is still loading
+		e.mu.Unlock()
+		e.Reload(id)
+		return
+	}
+	if j := e.jobs[id]; !j.removed {
 		if j.running {
 			j.again = true
 		} else {
@@ -149,20 +158,24 @@ func (e *Engine) CheckNow(id int64) {
 // Reload applies changed settings and checks at once.
 func (e *Engine) Reload(id int64) {
 	e.init()
+	e.mu.Lock() // before reading, so the newest settings win
 	m, err := e.Repo.ActiveOne(context.Background(), id)
-	e.mu.Lock()
+	j := e.jobs[id]
 	switch {
 	case errors.Is(err, monitors.ErrNotFound):
-		delete(e.jobs, id)
+		if j != nil && j.running {
+			j.removed, j.again = true, false // never two checks at once, even if it resumes now
+		} else {
+			delete(e.jobs, id)
+		}
 	case err != nil:
 		log.Printf("reload monitor %d: %v", id, err)
 	default:
-		j := e.jobs[id]
 		if j == nil {
 			j = &job{}
 			e.jobs[id] = j
 		}
-		j.every = time.Duration(m.Every) * time.Second
+		j.removed, j.every = false, time.Duration(m.Every)*time.Second
 		j.again, j.due = j.running, e.now()
 	}
 	e.mu.Unlock()

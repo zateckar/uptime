@@ -76,11 +76,11 @@ func (s *Server) channelFormView(w http.ResponseWriter, r *http.Request, u ctxUs
 	d.Fields = []field{{Name: "name", Label: "Name", Value: c.Name, Err: errs["name"], Hint: "Shown in the list of alerts, such as #ops-alerts."}}
 	if c.Kind == alert.Slack {
 		d.Help = "In Slack, create an app with an incoming webhook for the channel and copy its address."
-		d.Fields = append(d.Fields, field{Name: "url", Label: "Webhook address", Type: "password", Err: errs["url"], Placeholder: secret, Optional: c.ID != 0, Auto: "off", Hint: "Starts with https://hooks.slack.com/. Stored encrypted."})
+		d.Fields = append(d.Fields, field{Name: "url", Label: "Webhook address", Type: "password", Err: errs["url"], Placeholder: secret, Optional: c.ID != 0, Auto: "new-password", Hint: "Starts with https://hooks.slack.com/. Stored encrypted."})
 	} else {
 		d.Help = "In Telegram, create a bot with @BotFather and add it to the chat that should receive alerts."
 		d.Fields = append(d.Fields,
-			field{Name: "token", Label: "Bot token", Type: "password", Err: errs["token"], Placeholder: secret, Optional: c.ID != 0, Auto: "off", Hint: "Stored encrypted."},
+			field{Name: "token", Label: "Bot token", Type: "password", Err: errs["token"], Placeholder: secret, Optional: c.ID != 0, Auto: "new-password", Hint: "Stored encrypted."},
 			field{Name: "chat", Label: "Chat", Value: c.Chat, Err: errs["chat"], Hint: "A chat number, such as -1001234567890, or a public channel name starting with @."})
 	}
 	title := "Add " + c.KindName() + " channel"

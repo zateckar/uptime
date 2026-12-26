@@ -71,6 +71,30 @@ type Summary struct {
 	HighestP95   int // -1 when no check passed
 }
 
+// watched returns the parts of from..to outside gaps. In a gap nobody knows
+// whether the site was up.
+func watched(bs []engine.Bucket, from, to int64) (out [][2]int64) {
+	for _, b := range bs {
+		if b.Gap && b.End > from && b.Start < to {
+			if b.Start > from {
+				out = append(out, [2]int64{from, b.Start})
+			}
+			from = b.End
+		}
+	}
+	if from <= to {
+		out = append(out, [2]int64{from, to})
+	}
+	return
+}
+
+func length(parts [][2]int64) (n int64) {
+	for _, p := range parts {
+		n += p[1] - p[0]
+	}
+	return
+}
+
 // summarize clips outages to the monitored part of the range.
 func summarize(bs []engine.Bucket, outs []engine.Outage, from, to int64) Summary {
 	s := Summary{Availability: "–", HighestP95: -1}
@@ -90,13 +114,14 @@ func summarize(bs []engine.Bucket, outs []engine.Outage, from, to int64) Summary
 		}
 		if end = min(end, to); end >= from {
 			s.Outages++
-			s.Downtime += max(end-max(o.Started, from), 0)
+			s.Downtime += length(watched(bs, max(o.Started, from), end))
 		}
 	}
-	if first < 0 || to <= first {
+	total := length(watched(bs, first, to))
+	if first < 0 || total <= 0 {
 		return s
 	}
-	switch v := 100 * (1 - float64(s.Downtime)/float64(to-first)); {
+	switch v := 100 * (1 - float64(s.Downtime)/float64(total)); {
 	case s.Downtime == 0:
 		s.Availability = "100%"
 	default:
@@ -222,7 +247,11 @@ func trendChart(bs []engine.Bucket, outs []engine.Outage, r engine.Range, now in
 		if w <= 0 {
 			continue
 		}
-		text := time.Unix(b.Start, 0).In(tz).Format(layout) + ": "
+		at := time.Unix(b.Start, 0).In(tz)
+		if r.Tier == 3 {
+			at = at.UTC() // these periods are days in UTC
+		}
+		text := at.Format(layout) + ": "
 		switch {
 		case b.N == 0:
 			text += "no checks"
@@ -247,11 +276,13 @@ func trendChart(bs []engine.Bucket, outs []engine.Outage, r engine.Range, now in
 		if end < start {
 			continue
 		}
-		w := math.Max(x(end)-x(o.Started), 3)
-		px := math.Min(x(o.Started), W-R-w)
 		text := fmt.Sprintf("Outage %s, %s%s: %s", time.Unix(o.Started, 0).In(tz).Format("2 Jan 15:04"), alert.Span(end-o.Started), open, check.Reason(o.Code))
-		fmt.Fprintf(&s, `<g><rect class="halo" x="%s" y="%g" width="%s" height="%g"/><rect class="out" x="%[5]s" y="%[2]g" width="%[6]s" height="%[4]g"/><rect class="near" x="%[7]s" y="%[2]g" width="%[8]s" height="%[4]g"/>%[9]s</g>`,
-			num(px-1.5), T, num(w+3), h, num(px), num(w), num(px-4), num(w+8), tip(text))
+		for _, part := range watched(bs, max(o.Started, start), end) {
+			w := math.Max(x(part[1])-x(part[0]), 3)
+			px := math.Min(x(part[0]), W-R-w)
+			fmt.Fprintf(&s, `<g><rect class="halo" x="%s" y="%g" width="%s" height="%g"/><rect class="out" x="%[5]s" y="%[2]g" width="%[6]s" height="%[4]g"/><rect class="near" x="%[7]s" y="%[2]g" width="%[8]s" height="%[4]g"/>%[9]s</g>`,
+				num(px-1.5), T, num(w+3), h, num(px), num(w), num(px-4), num(w+8), tip(text))
+		}
 	}
 	s.WriteString("</svg>")
 	return template.HTML(s.String())

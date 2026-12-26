@@ -111,8 +111,15 @@ func userError(err error) bool {
 }
 
 func (s *Server) setup(w http.ResponseWriter, r *http.Request, _ ctxUser) error {
+	if !s.Auth.CheckSetup(s.DB.R, r.PostFormValue("token")) {
+		return monitors.ErrNotFound
+	}
 	var id int64
-	err := s.DB.Tx(r.Context(), func(tx *sql.Tx) (err error) {
+	h, err := s.Auth.HashPassword(r.PostFormValue("password"))
+	if err != nil {
+		return s.setupView(w, r, http.StatusUnprocessableEntity, err.Error())
+	}
+	err = s.DB.Tx(r.Context(), func(tx *sql.Tx) (err error) {
 		if !s.Auth.CheckSetup(tx, r.PostFormValue("token")) {
 			return monitors.ErrNotFound
 		}
@@ -120,7 +127,7 @@ func (s *Server) setup(w http.ResponseWriter, r *http.Request, _ ctxUser) error 
 		if err != nil {
 			return err
 		}
-		if id, err = s.Auth.CreateLocal(tx, r.PostFormValue("name"), r.PostFormValue("login"), r.PostFormValue("password"), true); err != nil {
+		if id, err = s.Auth.CreateLocal(tx, r.PostFormValue("name"), r.PostFormValue("login"), h, true); err != nil {
 			return err
 		}
 		if _, err = s.Auth.CreateWorkspace(tx, name, id); err != nil {

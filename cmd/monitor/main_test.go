@@ -61,8 +61,12 @@ func seed(t *testing.T, path string) {
 	}
 	defer db.Close()
 	a := &auth.Auth{DB: db, Box: box(key1), Iterations: 1000}
+	h, err := a.HashPassword(pw)
+	if err != nil {
+		t.Fatal(err)
+	}
 	if err := db.Tx(ctx, func(tx *sql.Tx) error {
-		id, err := a.CreateLocal(tx, "Ada", "ada", pw, true)
+		id, err := a.CreateLocal(tx, "Ada", "ada", h, true)
 		if err != nil {
 			return err
 		}
@@ -181,6 +185,68 @@ func TestBackup(t *testing.T) {
 	}
 	if err := store.Backup(ctx, filepath.Join(dir, "none.db"), filepath.Join(dir, "y")); err == nil {
 		t.Error("backed up a missing database")
+	}
+}
+
+// TestBackupStreamAndRestore follows the steps in the README.
+func TestBackupStreamAndRestore(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "x.db")
+	b64 := base64.StdEncoding.EncodeToString
+	e := env("MONITOR_DB", path, "MONITOR_KEY", b64(key1))
+	seed(t, path)
+	var copy bytes.Buffer
+	for range 2 { // no leftovers stop the second backup
+		copy.Reset()
+		if err := backup(ctx, e, "-", &copy); err != nil {
+			t.Fatal(err)
+		}
+	}
+	change := func() {
+		db, err := store.Open(path, box(key1))
+		if err != nil {
+			t.Fatal(err)
+		}
+		db.W.Exec("DELETE FROM channels")
+		db.Close()
+		os.WriteFile(path+"-wal", []byte("stale"), 0o600)
+	}
+	change()
+	for name, bad := range map[string][]byte{"empty": nil, "text": []byte("not a database"), "cut": copy.Bytes()[:copy.Len()/2]} {
+		if err := restore(ctx, e, "-", bytes.NewReader(bad)); err == nil {
+			t.Errorf("%s: restored", name)
+		}
+	}
+	if err := restore(ctx, env("MONITOR_DB", path, "MONITOR_KEY", b64(key2)), "-", bytes.NewReader(copy.Bytes())); !errors.Is(err, store.ErrWrongKey) {
+		t.Errorf("wrong key: %v", err)
+	}
+	if b, _ := os.ReadFile(path + "-wal"); string(b) != "stale" {
+		t.Error("a refused restore touched the database")
+	}
+	lock, err := lockFile(path + ".lock")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := restore(ctx, e, "-", bytes.NewReader(copy.Bytes())); !errors.Is(err, errInUse) {
+		t.Errorf("while the app runs: %v", err)
+	}
+	lock.Close()
+	if err := restore(ctx, e, "-", bytes.NewReader(copy.Bytes())); err != nil {
+		t.Fatal(err)
+	}
+	if err := readable(path, key1); err != nil {
+		t.Error(err)
+	}
+	files, _ := os.ReadDir(dir)
+	for _, f := range files {
+		if n := f.Name(); n != "x.db" && n != "x.db.lock" {
+			t.Errorf("%s was left behind", n)
+		}
+	}
+	// Into an empty volume, on a new server.
+	e2 := env("MONITOR_DB", filepath.Join(t.TempDir(), "new.db"), "MONITOR_KEY", b64(key1))
+	if err := errors.Join(restore(ctx, e2, "-", bytes.NewReader(copy.Bytes())), readable(e2("MONITOR_DB"), key1)); err != nil {
+		t.Error(err)
 	}
 }
 

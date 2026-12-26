@@ -66,7 +66,7 @@ One process, one SQLite file, one volume.
 ```
 
 ```
-cmd/monitor/        main: serve, healthcheck, backup, rotate-key
+cmd/monitor/        main: serve, healthcheck, backup, restore, rotate-key, reset-password
 internal/store/     SQL, numbered .sql migrations (embedded)
 internal/probe/     resolver, dialer, redirect policy, timing, TLS capture
 internal/engine/    scheduler, incident state machine, rollups
@@ -95,7 +95,7 @@ Every check opens a new connection, so all phases are real. One timeout covers t
 
 **Proxies.** Checks connect directly; through a proxy, the DNS, TCP and TLS times would describe the proxy. Alerts, OIDC and RDAP honour `HTTPS_PROXY`.
 
-**Scheduling.** Minimum interval is 30 s, with stable jitter, 32 concurrent checks, and never two at once for one monitor. After downtime of the app itself, each monitor is checked once; missed checks are recorded as gaps, not failures.
+**Scheduling.** Minimum interval is 30 s, with stable jitter, 32 concurrent checks, and never two at once for one monitor. After downtime of the app itself, each monitor is checked once; missed checks are recorded as gaps, not failures. Gaps count neither as downtime nor as available time. A run of failures that had not become an incident ends at the gap; an open incident lasts until the next passing check.
 
 ## 5. Incidents and alerts
 
@@ -199,7 +199,7 @@ meta
 - `certificates` and `dns` hold only the current state per monitor and when it last changed. `domains` is shared by monitors on the same domain.
 - Times are Unix seconds. Tables read by key have no separate row ID.
 
-SQLite runs in WAL mode with foreign keys on. `/data` must be a local disk, not a network share. `monitor backup` makes a consistent copy while running.
+SQLite runs in WAL mode with foreign keys on. `/data` must be a local disk, not a network share. `monitor backup` makes a consistent copy while running; `monitor restore` checks a backup and its key before it replaces the database.
 
 ## 11. Pages and JavaScript
 

@@ -72,8 +72,12 @@ func newApp(t *testing.T) *app {
 func (a *app) user(login string, admin bool) *client {
 	a.t.Helper()
 	var id int64
+	h, err := a.Auth.HashPassword(pw)
+	if err != nil {
+		a.t.Fatal(err)
+	}
 	if err := a.DB.Tx(ctx, func(tx *sql.Tx) (err error) {
-		id, err = a.Auth.CreateLocal(tx, "User "+login, login, pw, admin)
+		id, err = a.Auth.CreateLocal(tx, "User "+login, login, h, admin)
 		return
 	}); err != nil {
 		a.t.Fatal(err)
@@ -534,6 +538,39 @@ func TestSummarize(t *testing.T) {
 	}
 }
 
+// The app was off for most of the range while an incident was open.
+func TestAppOffDuringOutage(t *testing.T) {
+	const now = t0 + 86400
+	var bs []engine.Bucket
+	for s := int64(t0); s < now; s += 900 {
+		b := engine.Bucket{Start: s, End: s + 900}
+		if h := (s - t0) / 3600; h < 6 || h >= 18 { // off from hour 6 to 18
+			b = bucket(s, 0, 0, 0, 10, 0, 0)
+		}
+		bs = append(bs, b)
+	}
+	engine.MarkGaps(bs, 60, now)
+	outs := []engine.Outage{{Started: t0 + 5*3600, Ended: t0 + 19*3600, Opened: t0 + 5*3600, Code: check.Failed | 503}}
+	s := summarize(bs, outs, t0, now)
+	if s.Downtime != 2*3600 || s.Outages != 1 || s.Availability != "83.333%" {
+		t.Errorf("time without checks was counted: %+v", s)
+	}
+	svg := string(trendChart(bs, outs, engine.Ranges[0], now, time.UTC))
+	marks := regexp.MustCompile(`class="out" x="[\d.]+" y="24" width="([\d.]+)"`).FindAllStringSubmatch(svg, -1)
+	if len(marks) != 2 || marks[0][1] != "43.4" || marks[1][1] != "43.4" {
+		t.Errorf("marks %v", marks)
+	}
+}
+
+func TestDailyPeriodNames(t *testing.T) {
+	const day = t0 - t0%86400
+	ny, _ := time.LoadLocation("America/New_York")
+	s := string(trendChart([]engine.Bucket{{Start: day, End: day + 86400, N: 1}}, nil, engine.Ranges[3], day+86400, ny))
+	if want := time.Unix(day, 0).UTC().Format("2 Jan") + ": no successful"; !strings.Contains(s, want) {
+		t.Errorf("the graph lacks %q", want)
+	}
+}
+
 /* Incidents, alerts, channels */
 
 func TestEvents(t *testing.T) {
@@ -611,7 +648,8 @@ func TestChannelPages(t *testing.T) {
 	a := newApp(t)
 	c := a.user("ada", false)
 	base := fmt.Sprintf("/w/%d/channels", a.workspace("A", c))
-	has(t, c.get(base+"/new?kind=2"), 200, "Add Telegram channel", "Bot token", "Chat")
+	has(t, c.get(base+"/new?kind=2"), 200, "Add Telegram channel", "Bot token", "Chat", `type="password" value="" autocomplete="new-password"`)
+	has(t, c.get(fmt.Sprintf("/w/%d/monitors/new", 1)), 200, `aria-label="Header 0 value" autocomplete="new-password"`)
 	has(t, c.post(base+"/new", "kind", "1", "name", "Ops", "url", "https://evil.example/x"), 422, "Enter the webhook address from Slack", `value="Ops"`)
 	hook := "https://hooks.slack.com/services/T/B/s3cret"
 	if w := c.post(base+"/new", "kind", "1", "name", "Ops", "url", hook); w.Code != 303 {
@@ -679,6 +717,13 @@ func TestMembersAndInvitations(t *testing.T) {
 	has(t, g.get(link), 200, "You are signed in as Bob", "Join workspace")
 	has(t, g.post(link), 303)
 	has(t, g.get(base+"/monitors"), 200)
+
+	// An invitation for an address cannot be accepted by another local user.
+	a.Cfg.OIDC, a.OIDC = &config.OIDC{Name: "Company login"}, &auth.Provider{}
+	token, _ := a.Auth.Invite(ctx, ws, auth.Viewer, "eve@x.example")
+	w = g.get("/invite/" + token)
+	has(t, w, 200, "You are signed in as Bob", "Company login", "/oidc/start?invite=")
+	lacks(t, w, "Join workspace")
 
 	c.post(base+"/rename", "name", "Shop 2")
 	has(t, c.get(base+"/members"), 200, "Workspace renamed", "Shop 2")

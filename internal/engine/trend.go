@@ -36,6 +36,34 @@ type Bucket struct {
 	Start, End int64
 	N, Failed  int
 	P95        *[check.Phases]uint16
+	Gap        bool // nothing was watching: the app was off or the monitor paused
+}
+
+// missed is the time without checks after which a monitor counts as not
+// watched. It leaves room for a slow check and a quick restart.
+func missed(every int) int64 { return 2*int64(every) + 120 }
+
+// MarkGaps marks empty periods in which checks were due but did not run.
+// Checks less frequent than the periods leave empty ones too, so only longer
+// stretches count.
+func MarkGaps(bs []Bucket, every int, now int64) {
+	seen := false
+	for i := 0; i < len(bs); i++ {
+		if bs[i].N > 0 {
+			seen = true
+			continue
+		}
+		j := i
+		for j < len(bs) && bs[j].N == 0 {
+			j++
+		}
+		if seen && min(bs[j-1].End, now)-bs[i].Start > missed(every) {
+			for k := i; k < j; k++ {
+				bs[k].Gap = true
+			}
+		}
+		i = j - 1
+	}
 }
 
 type Trends struct{ DB *store.DB }
@@ -54,6 +82,20 @@ func (t *Trends) Append(ctx context.Context, tx *sql.Tx, monitor int64, c check.
 	}
 	_, err = tx.ExecContext(ctx, "INSERT INTO recent VALUES(?1,?2,?3) ON CONFLICT DO UPDATE SET checks=?3", monitor, c.At/3600, c.Append(b))
 	return err
+}
+
+// newest returns the time of the newest stored check, or 0.
+func newest(ctx context.Context, tx *sql.Tx, monitor int64) (int64, error) {
+	var h int64
+	var b []byte
+	err := tx.QueryRowContext(ctx, "SELECT hour,checks FROM recent WHERE monitor_id=? ORDER BY hour DESC LIMIT 1", monitor).Scan(&h, &b)
+	if errors.Is(err, sql.ErrNoRows) {
+		return 0, nil
+	}
+	if cs := check.Decode(h, b); len(cs) > 0 {
+		return cs[len(cs)-1].At, err
+	}
+	return 0, err
 }
 
 func recent(ctx context.Context, q queryer, monitor, from int64) (out []check.Check, err error) {

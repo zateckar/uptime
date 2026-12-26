@@ -79,18 +79,33 @@ monitor.example.com {
 Make a copy while the app runs:
 
 ```
-docker compose exec monitor /monitor backup /data/backup.db
-docker compose cp monitor:/data/backup.db .
+docker compose exec -T monitor /monitor backup - > backup.db
 ```
 
-The command does not overwrite an existing file. To restore, stop the app, replace `/data/monitor.db`, delete `monitor.db-wal` and `monitor.db-shm`, and start with the same key.
+The volume needs free space for a second copy while this runs. To restore, use the key the backup was made with:
+
+```
+docker compose stop
+docker compose run --rm -T monitor restore - < backup.db
+docker compose up -d
+```
+
+The current database is replaced only if the backup is complete and the key fits. Everyone signs in again afterwards.
+
+## Forgotten password
+
+This prints a new password and ends the user's sessions:
+
+```
+docker compose exec monitor /monitor reset-password USER
+```
 
 ## Replace the key
 
 ```
 openssl rand -base64 32 > monitor_key_new
 docker compose stop
-docker compose run --rm -v ./monitor_key_new:/new:ro -e MONITOR_NEW_KEY_FILE=/new monitor rotate-key
+docker compose run --rm -v "$PWD/monitor_key_new:/new:ro" -e MONITOR_NEW_KEY_FILE=/new monitor rotate-key
 mv monitor_key_new monitor_key
 docker compose up -d
 ```
@@ -111,7 +126,9 @@ Needs Go 1.27 and a C compiler.
 
 ```
 go vet ./... && go test -race ./...
-go run ./cmd/monitor
+MONITOR_URL=http://localhost:8080 MONITOR_DB=./monitor.db MONITOR_KEY=$(openssl rand -base64 32) go run ./cmd/monitor
 ```
+
+This makes a new key each time, so delete `monitor.db*` before the next start, or keep the key.
 
 The design is described in [docs/architecture.md](docs/architecture.md).

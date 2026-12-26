@@ -383,7 +383,16 @@ func (r *Repo) Active(ctx context.Context) ([]Monitor, error) {
 
 // ActiveOne returns a monitor that should run, or ErrNotFound.
 func (r *Repo) ActiveOne(ctx context.Context, id int64) (Monitor, error) {
-	l, err := r.query(ctx, r.DB.R, true, "id=? AND deleted IS NULL AND paused IS NULL", id)
+	return r.active(ctx, r.DB.R, id)
+}
+
+// ActiveTx is ActiveOne within a transaction.
+func (r *Repo) ActiveTx(ctx context.Context, tx *sql.Tx, id int64) (Monitor, error) {
+	return r.active(ctx, tx, id)
+}
+
+func (r *Repo) active(ctx context.Context, q queryer, id int64) (Monitor, error) {
+	l, err := r.query(ctx, q, true, "id=? AND deleted IS NULL AND paused IS NULL", id)
 	if err != nil {
 		return Monitor{}, err
 	}

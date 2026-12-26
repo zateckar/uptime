@@ -9,6 +9,7 @@ import (
 	"log"
 	"net/http"
 	"strconv"
+	"strings"
 
 	"monitor/internal/auth"
 	"monitor/internal/monitors"
@@ -149,6 +150,7 @@ func (s *Server) workspaceRename(w http.ResponseWriter, r *http.Request, u ctxUs
 type inviteData struct {
 	auth.Invitation
 	Token, RoleText, Err    string
+	Other                   bool // made for someone other than the signed-in user
 	Fields                  []field
 	SSO, SSOLink, LoginLink string
 }
@@ -169,6 +171,7 @@ func (s *Server) inviteView(w http.ResponseWriter, r *http.Request, u ctxUser, s
 		return err
 	}
 	d := inviteData{Invitation: i, Token: token, RoleText: map[auth.Role]string{auth.Viewer: "a viewer", auth.Editor: "an editor", auth.Owner: "an owner"}[i.Role], Err: msg, LoginLink: "/login?next=/invite/" + token}
+	d.Other = i.Email != "" && !strings.EqualFold(i.Email, u.Email)
 	if i.Email == "" { // a new local account cannot prove an address
 		d.Fields = accountFields(r)
 	}
@@ -184,9 +187,16 @@ func (s *Server) inviteAccept(w http.ResponseWriter, r *http.Request, u ctxUser)
 		return s.inviteView(w, r, u, http.StatusUnprocessableEntity, err.Error()) // before any password is hashed
 	}
 	var ws int64
+	var h auth.Hash
+	if fresh {
+		var err error
+		if h, err = s.Auth.HashPassword(r.PostFormValue("password")); err != nil {
+			return s.inviteView(w, r, u, http.StatusUnprocessableEntity, err.Error())
+		}
+	}
 	err := s.DB.Tx(r.Context(), func(tx *sql.Tx) (err error) {
 		if fresh {
-			if user, err = s.Auth.CreateLocal(tx, r.PostFormValue("name"), r.PostFormValue("login"), r.PostFormValue("password"), false); err != nil {
+			if user, err = s.Auth.CreateLocal(tx, r.PostFormValue("name"), r.PostFormValue("login"), h, false); err != nil {
 				return err
 			}
 		}

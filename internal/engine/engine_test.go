@@ -155,6 +155,73 @@ func TestRestartDuringOutage(t *testing.T) {
 	}
 }
 
+func TestAppOffAfterOneFailure(t *testing.T) {
+	for _, rolled := range []bool{false, true} {
+		f := setup(t)
+		f.record(200)
+		f.record(bad)
+		f.record(bad)
+		stopped := f.now
+		f.now += 3 * 86400
+		if rolled { // maintenance has already removed the old checks
+			f.Trends.Roll(ctx, f.now)
+		}
+		f.record(bad)
+		if f.count("alerts") != 0 || f.count("outages WHERE opened IS NOT NULL") != 0 {
+			t.Fatal("failures from before and after the stop were added up")
+		}
+		o, _ := f.OutagesSince(ctx, f.m.ID, 0)
+		if len(o) != 2 || o[0].Ended != stopped+60 || o[1].Started != f.now || o[1].Fails != 1 {
+			t.Errorf("rolled %v: %+v", rolled, o)
+		}
+	}
+}
+
+func TestAppOffDuringIncident(t *testing.T) {
+	f := setup(t)
+	for range 3 {
+		f.record(bad)
+	}
+	f.now += 3 * 86400
+	f.record(bad)
+	f.record(200)
+	if f.count("outages") != 1 || f.count("alerts WHERE kind=1") != 2 || f.count("alerts WHERE kind=2") != 2 {
+		t.Error("an incident should last until the next passing check")
+	}
+}
+
+func TestMarkGaps(t *testing.T) {
+	mk := func(ns ...int) (bs []Bucket) {
+		for i, n := range ns {
+			bs = append(bs, Bucket{Start: t0 + int64(i)*900, End: t0 + int64(i+1)*900, N: n})
+		}
+		return
+	}
+	marks := func(bs []Bucket) (s string) {
+		for _, b := range bs {
+			s += map[bool]string{true: "x", false: "."}[b.Gap]
+		}
+		return
+	}
+	for _, c := range []struct {
+		every int
+		now   int64
+		ns    []int
+		want  string
+	}{
+		{60, t0 + 4500, []int{0, 15, 0, 0, 15}, "..xx."},
+		{3600, t0 + 5400, []int{1, 0, 0, 0, 1, 0}, "......"}, // hourly checks leave empty periods
+		{3600, t0 + 9900, []int{1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1}, ".xxxxxxxxx."},
+		{60, t0 + 910, []int{15, 0}, ".."}, // the current period has only just begun
+	} {
+		bs := mk(c.ns...)
+		MarkGaps(bs, c.every, c.now)
+		if got := marks(bs); got != c.want {
+			t.Errorf("every %d, %v: %s, want %s", c.every, c.ns, got, c.want)
+		}
+	}
+}
+
 func TestPauseDuringOutage(t *testing.T) {
 	f := setup(t)
 	for i := 0; i < 3; i++ {
@@ -190,6 +257,17 @@ func TestStaleResult(t *testing.T) {
 		t.Error("a result of the old settings was recorded")
 	}
 	f.m = n
+	n.Headers = []monitors.Header{{Name: "Authorization", Value: "new"}}
+	f.Repo.Save(ctx, &n, nil)
+	f.record(bad) // still the old token
+	if f.count("outages") != 0 || f.count("recent") != 0 {
+		t.Error("a result of the old header values was recorded")
+	}
+	f.m = n
+	f.record(200)
+	if f.count("recent") != 1 {
+		t.Error("a result of the new header values was dropped")
+	}
 	f.Repo.Delete(ctx, 1, n.ID)
 	f.record(bad)
 	if f.count("outages") != 0 {
@@ -410,14 +488,48 @@ func TestScheduler(t *testing.T) {
 	}
 	release <- struct{}{}
 	until("run again once", func() bool { return runs.Load() == 2 })
+	f.Pause(ctx, 1, f.m.ID, true)
+	f.Pause(ctx, 1, f.m.ID, false)
+	time.Sleep(30 * time.Millisecond)
+	if runs.Load() != 2 {
+		t.Error("pausing and resuming started a second check beside the first")
+	}
+	release <- struct{}{}
+	until("a check after resuming", func() bool { return runs.Load() == 3 })
+	f.Pause(ctx, 1, f.m.ID, true)
+	release <- struct{}{}
+	until("the paused monitor is forgotten", func() bool { f.mu.Lock(); defer f.mu.Unlock(); return len(f.jobs) == 0 })
 	cancel()
 	wg.Wait()
 	if peak.Load() != 1 {
 		t.Errorf("%d parallel checks of one monitor", peak.Load())
 	}
-	if cs, _ := f.Trends.Last(ctx, f.m.ID, 30); len(cs) != 1 {
-		t.Errorf("%d results, want 1: a check cut off by shutdown is not a result", len(cs))
+	if cs, _ := f.Trends.Last(ctx, f.m.ID, 30); len(cs) != 2 {
+		t.Errorf("%d results, want 2: a check cut off by shutdown is not a result", len(cs))
 	}
+}
+
+// Someone may press the button before the scheduler has loaded its list.
+func TestCheckNowDuringStart(t *testing.T) {
+	f := setup(t)
+	f.exec("UPDATE monitors SET every=86400")
+	f.Now = nil
+	ran := make(chan struct{}, 9)
+	f.Probe = func(context.Context, monitors.Monitor) probe.Result {
+		ran <- struct{}{}
+		return probe.Result{Check: check.Check{At: time.Now().Unix(), Code: 200}}
+	}
+	f.CheckNow(f.m.ID)
+	c, cancel := context.WithCancel(ctx)
+	done := make(chan struct{})
+	go func() { f.Run(c); close(done) }()
+	select {
+	case <-ran:
+	case <-time.After(2 * time.Second):
+		t.Error("the check was lost")
+	}
+	cancel()
+	<-done
 }
 
 func TestSlot(t *testing.T) {
