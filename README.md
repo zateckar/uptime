@@ -9,9 +9,11 @@ Watches HTTP and HTTPS addresses, explains failures, and tells Slack or Telegram
 
 ## Deploy
 
-You need a server with Docker Compose, ports 80 and 443 open, and a domain name that points to its IPv4 address (an A record, no AAAA record). Caddy obtains and renews the HTTPS certificate; the app itself is not reachable from outside.
+You need a server with Docker Compose, port 443 open, and a domain name that points to its IPv4 address (an A record, no AAAA record). Caddy obtains and renews the HTTPS certificate; the app itself is not reachable from outside.
 
-1. Download [compose.yaml](compose.yaml) and [Caddyfile](Caddyfile) into an empty folder on the server, and set the domain name:
+Port 80 is optional. If it is open, Caddy redirects `http://` visitors to HTTPS and has a second way to prove to the certificate authority that the domain is yours.
+
+1. Download [compose.yaml](compose.yaml) and [Caddyfile](Caddyfile) into an empty folder on the server, and set the domain name, without `https://`. Caddy gets the certificate for it, and compose.yaml builds `MONITOR_URL` from it:
 
    ```
    echo MONITOR_HOST=monitor.example.com > .env
@@ -53,7 +55,7 @@ docker run --rm -p 127.0.0.1:8080:8080 -v uptime:/data -v "$PWD/monitor_key:/key
 
 | Variable | Meaning | Default |
 |---|---|---|
-| `MONITOR_URL` | Address people open, with `https://`. Plain `http://` works only for localhost | required |
+| `MONITOR_URL` | Address people open, with `https://`. The app refuses other host names and builds its links from it, with any proxy. Plain `http://` works only for localhost | required |
 | `MONITOR_KEY` or `MONITOR_KEY_FILE` | 32-byte key in base64, or a file with it | required |
 | `MONITOR_LISTEN` | Address to listen on | `:8080` |
 | `MONITOR_DB` | Database file. Use a local disk, not a network share | `/data/monitor.db` |
@@ -81,10 +83,10 @@ Emails and domains count only when the provider marks the address as verified. G
 
 ## Your own reverse proxy
 
-To use another proxy, remove `caddy` from compose.yaml and publish the app with `ports: ["127.0.0.1:8080:8080"]`. The proxy must:
+To use another proxy, remove `caddy` from compose.yaml and publish the app with `ports: ["127.0.0.1:8080:8080"]`. Keep `MONITOR_HOST` set to your domain name. The proxy must:
 
 - pass on the original `Host` header; the app refuses other names
-- set `X-Forwarded-For`, and be listed in `MONITOR_TRUSTED_PROXIES`. Otherwise everyone shares one sign-in limit, and a stranger could use it up
+- set `X-Forwarded-For`, and be listed in `MONITOR_TRUSTED_PROXIES`. A proxy running directly on this server is `172.31.250.1/32`; one in a container has its own address. Otherwise everyone shares one sign-in limit, and a stranger could use it up
 
 ## Security
 

@@ -54,7 +54,8 @@ networks:
   web:
     ipam:
       # Automatic addresses come from the upper half, so none takes Caddy's.
-      config: [{ subnet: 172.31.250.0/28, ip_range: 172.31.250.8/29 }]
+      # A proxy running directly on this server reaches the app from the gateway.
+      config: [{ subnet: 172.31.250.0/28, ip_range: 172.31.250.8/29, gateway: 172.31.250.1 }]
 
 volumes:
   data:
