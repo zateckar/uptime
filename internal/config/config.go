@@ -1,0 +1,134 @@
+// Package config reads settings from environment variables.
+package config
+
+import (
+	"encoding/base64"
+	"errors"
+	"fmt"
+	"net/netip"
+	"net/url"
+	"os"
+	"strings"
+)
+
+type Config struct {
+	URL        *url.URL
+	Listen, DB string
+	Key        []byte
+	AllowCIDRs []netip.Prefix
+	OIDC       *OIDC // nil when single sign-on is off
+}
+
+type OIDC struct {
+	Issuer, ClientID, ClientSecret, Name string
+	Subjects, Emails, Domains, Groups    []string
+}
+
+// Local reports whether the app is served without HTTPS on this machine.
+func (c Config) Local() bool { return c.URL.Scheme == "http" }
+
+// IsLoopback reports whether host names this machine.
+func IsLoopback(host string) bool {
+	if host == "localhost" {
+		return true
+	}
+	a, err := netip.ParseAddr(host)
+	return err == nil && a.IsLoopback()
+}
+
+func Load(getenv func(string) string) (Config, error) {
+	c := Config{Listen: or(getenv("MONITOR_LISTEN"), ":8080"), DB: or(getenv("MONITOR_DB"), "/data/monitor.db")}
+
+	raw := getenv("MONITOR_URL")
+	if raw == "" {
+		return c, errors.New("MONITOR_URL is not set. Use the address people open, such as https://monitor.example.com")
+	}
+	u, err := url.Parse(strings.TrimRight(raw, "/"))
+	if err != nil || u.Host == "" || (u.Path != "" && u.Path != "/") || u.RawQuery != "" {
+		return c, fmt.Errorf("MONITOR_URL %q must be an address without a path, such as https://monitor.example.com", raw)
+	}
+	if u.Scheme != "https" && !(u.Scheme == "http" && IsLoopback(u.Hostname())) {
+		return c, errors.New("MONITOR_URL must start with https:// (http:// is allowed only for localhost)")
+	}
+	c.URL = u
+
+	if c.Key, err = ReadKey(getenv, "MONITOR_KEY"); err != nil {
+		return c, err
+	}
+	for _, s := range list(getenv("MONITOR_ALLOW_CIDRS")) {
+		p, err := netip.ParsePrefix(s)
+		if err != nil {
+			return c, fmt.Errorf("MONITOR_ALLOW_CIDRS: %q is not a network range such as 10.0.0.0/8", s)
+		}
+		c.AllowCIDRs = append(c.AllowCIDRs, p.Masked())
+	}
+
+	if issuer := getenv("MONITOR_OIDC_ISSUER"); issuer != "" {
+		iu, err := url.Parse(issuer)
+		if err != nil || iu.Host == "" || (iu.Scheme != "https" && !IsLoopback(iu.Hostname())) {
+			return c, errors.New("MONITOR_OIDC_ISSUER must be an https:// address")
+		}
+		secret, err := value(getenv, "MONITOR_OIDC_CLIENT_SECRET")
+		if err != nil {
+			return c, err
+		}
+		o := &OIDC{
+			Issuer: issuer, ClientID: getenv("MONITOR_OIDC_CLIENT_ID"), ClientSecret: secret,
+			Name:     or(getenv("MONITOR_OIDC_NAME"), "Single sign-on"),
+			Subjects: list(getenv("MONITOR_OIDC_ALLOW_SUBJECTS")), Emails: list(getenv("MONITOR_OIDC_ALLOW_EMAILS")),
+			Domains: list(getenv("MONITOR_OIDC_ALLOW_DOMAINS")), Groups: list(getenv("MONITOR_OIDC_ALLOW_GROUPS")),
+		}
+		if o.ClientID == "" {
+			return c, errors.New("MONITOR_OIDC_CLIENT_ID is not set")
+		}
+		c.OIDC = o
+	}
+	return c, nil
+}
+
+// ReadKey reads a 32-byte key from NAME or from the file named by NAME_FILE.
+func ReadKey(getenv func(string) string, name string) ([]byte, error) {
+	s, err := value(getenv, name)
+	if err != nil {
+		return nil, err
+	}
+	if s == "" {
+		return nil, fmt.Errorf("%s or %s_FILE is not set. Create a key with: openssl rand -base64 32", name, name)
+	}
+	k, err := base64.StdEncoding.DecodeString(s)
+	if err != nil || len(k) != 32 {
+		return nil, fmt.Errorf("%s must be 32 bytes in base64. Create one with: openssl rand -base64 32", name)
+	}
+	return k, nil
+}
+
+func value(getenv func(string) string, name string) (string, error) {
+	v, file := getenv(name), getenv(name+"_FILE")
+	if v != "" && file != "" {
+		return "", fmt.Errorf("set either %s or %s_FILE, not both", name, name)
+	}
+	if file != "" {
+		b, err := os.ReadFile(file)
+		if err != nil {
+			return "", fmt.Errorf("%s_FILE: %w", name, err)
+		}
+		v = string(b)
+	}
+	return strings.TrimSpace(v), nil
+}
+
+func or(v, def string) string {
+	if v == "" {
+		return def
+	}
+	return v
+}
+
+func list(s string) (out []string) {
+	for _, p := range strings.Split(s, ",") {
+		if p = strings.TrimSpace(p); p != "" {
+			out = append(out, p)
+		}
+	}
+	return out
+}
