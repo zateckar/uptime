@@ -2,15 +2,16 @@ FROM golang:1.27.5-alpine@sha256:8a75a689dd0c842764e6df05ff6d8a06fd2c2824f366835
 RUN apk add --no-cache gcc musl-dev
 WORKDIR /src
 COPY . .
-RUN CGO_ENABLED=1 GOFLAGS=-mod=vendor GOTOOLCHAIN=local GOPROXY=off go build -trimpath \
-      -tags "sqlite_omit_load_extension netgo osusergo" \
-      -ldflags "-s -w -linkmode external -extldflags -static" -o /out/monitor ./cmd/monitor \
+# A static binary that still loads at a random address.
+RUN CGO_ENABLED=1 CGO_CFLAGS="-O2 -fstack-protector-strong" GOFLAGS=-mod=vendor GOTOOLCHAIN=local GOPROXY=off \
+    go build -trimpath -buildmode=pie -tags "sqlite_omit_load_extension netgo osusergo" \
+      -ldflags "-s -w -linkmode external -extldflags -static-pie" -o /out/monitor ./cmd/monitor \
  && mkdir /out/data
 
-FROM scratch
-COPY --from=build /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/
+# CA certificates, a non-root user (65532) and nothing else: no shell, no package manager.
+FROM gcr.io/distroless/static-debian13:nonroot@sha256:8ce6dd87e9823c5b48dcfb2c8604714ccb351ce59607327bcc4957448da279b5
 COPY --from=build /out/monitor /monitor
-COPY --from=build --chown=65532:65532 /out/data /data
+COPY --from=build --chown=65532:65532 --chmod=700 /out/data /data
 USER 65532:65532
 VOLUME /data
 EXPOSE 8080

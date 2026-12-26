@@ -99,7 +99,7 @@ func startIDP(t *testing.T, c *clock) (*idp, *Provider) {
 	i.issuer, i.token = i.URL, i.URL+"/token"
 	now := c.now().Unix()
 	i.claims = map[string]any{"iss": i.URL, "sub": "s1", "aud": "app", "exp": now + 300, "iat": now, "email": "Eva@Example.com", "email_verified": true, "name": "Eva"}
-	return i, NewProvider(config.OIDC{Issuer: i.URL, ClientID: "app", ClientSecret: "hush"}, "https://m.example/oidc/callback", nil, c.now)
+	return i, NewProvider(config.OIDC{Issuer: i.URL, ClientID: "app", ClientSecret: "hush", Domains: []string{"example.com"}}, "https://m.example/oidc/callback", nil, c.now)
 }
 
 // begin starts a sign-in and puts its nonce into the next ID token.
@@ -320,6 +320,30 @@ func TestInviteThroughOIDC(t *testing.T) {
 		if err != nil || user == 0 || ok != (inviteErr == nil) || ok != (r == Editor) || ok != (got == ws) {
 			t.Errorf("%s: user %d, role %v, %v, %v", email, user, r, inviteErr, err)
 		}
+	}
+}
+
+func TestStrangersNeedInvitation(t *testing.T) {
+	a, c, _ := setup(t)
+	ws := addWorkspace(t, a, addUser(t, a, "x"))
+	i, _ := startIDP(t, c)
+	p := NewProvider(config.OIDC{Issuer: i.URL, ClientID: "app"}, "", nil, c.now)
+	try := func(invite string) error {
+		s := i.begin(t, a, p, invite)
+		_, _, _, err := a.FinishOIDC(ctx, p, s, s, "code")
+		return err
+	}
+	users := func() (n int) { a.DB.R.QueryRow("SELECT count(*) FROM users").Scan(&n); return }
+	other, _ := a.Invite(ctx, ws, Viewer, "someone@else.example")
+	if try("") != ErrNeedInvite || try("made-up") != ErrNeedInvite || try(other) != ErrNeedInvite || users() != 1 {
+		t.Error("a stranger got an account")
+	}
+	token, _ := a.Invite(ctx, ws, Viewer, "")
+	if err := try(token); err != nil || users() != 2 {
+		t.Error("with an invitation:", err)
+	}
+	if err := try(""); err != nil {
+		t.Error("the next sign-in:", err)
 	}
 }
 

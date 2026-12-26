@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -226,7 +227,9 @@ func TestHeadersAndCookies(t *testing.T) {
 	a := newApp(t)
 	w := a.client().get("/login")
 	want := "default-src 'none'; style-src 'self'; script-src 'self'; img-src 'self'; connect-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'"
-	for k, v := range map[string]string{"Content-Security-Policy": want, "X-Content-Type-Options": "nosniff", "Referrer-Policy": "same-origin", "Cache-Control": "no-store"} {
+	for k, v := range map[string]string{"Content-Security-Policy": want, "X-Content-Type-Options": "nosniff", "Referrer-Policy": "same-origin", "Cache-Control": "no-store",
+		"Cross-Origin-Opener-Policy": "same-origin", "Cross-Origin-Resource-Policy": "same-origin", "X-Frame-Options": "DENY", "X-Robots-Tag": "noindex, nofollow",
+		"Strict-Transport-Security": "max-age=31536000"} {
 		if g := w.Header().Get(k); g != v {
 			t.Errorf("%s: %q", k, g)
 		}
@@ -239,10 +242,60 @@ func TestHeadersAndCookies(t *testing.T) {
 	if g := cookie(); !regexp.MustCompile(`(?m)^__Host-session=[\w-]{43}; Path=/; Max-Age=\d+; HttpOnly; Secure; SameSite=Lax$`).MatchString(g) {
 		t.Errorf("cookie %q", g)
 	}
-	a.Cfg.URL, _ = url.Parse("http://localhost:8080")
+	a.Cfg.URL, _ = url.Parse("http://m.example:8080")
 	if g := cookie(); !strings.HasPrefix(g, "session=") || strings.Contains(g, "Secure") {
 		t.Errorf("cookie on localhost %q", g)
 	}
+}
+
+func TestOtherHostNames(t *testing.T) {
+	a := newApp(t)
+	for host, code := range map[string]int{"m.example": 200, "M.EXAMPLE:443": 200, "203.0.113.5": 421, "evil.example": 421, "m.example.evil.example": 421, "": 421} {
+		r := httptest.NewRequest("GET", "/login", nil)
+		r.Host = host
+		if w := a.client().do(r); w.Code != code {
+			t.Errorf("host %q: %d, want %d", host, w.Code, code)
+		}
+	}
+	r := httptest.NewRequest("GET", "/healthz", nil)
+	r.Host = "127.0.0.1:8080"
+	has(t, a.client().do(r), 200, "ok")
+}
+
+func TestClientAddress(t *testing.T) {
+	a := newApp(t)
+	a.Cfg.Proxies = []netip.Prefix{netip.MustParsePrefix("172.31.0.0/24"), netip.MustParsePrefix("10.9.0.1/32")}
+	for _, x := range []struct{ peer, forwarded, ip, client string }{
+		{"203.0.113.5:9", "", "203.0.113.5", "203.0.113.5"},
+		{"203.0.113.5:9", "1.1.1.1", "203.0.113.5", "203.0.113.5"}, // not our proxy
+		{"172.31.0.2:9", "198.51.100.1", "198.51.100.1", "198.51.100.1"},
+		{"172.31.0.2:9", "1.1.1.1, 198.51.100.1", "198.51.100.1", "198.51.100.1"}, // the first was made up
+		{"172.31.0.2:9", "198.51.100.1, 10.9.0.1", "198.51.100.1", "198.51.100.1"},
+		{"172.31.0.2:9", "198.51.100.1, junk", "172.31.0.2", "172.31.0.2"},
+		{"172.31.0.2:9", "", "172.31.0.2", "172.31.0.2"},
+		{"[::ffff:172.31.0.2]:9", "2001:db8:1:2:3::4", "2001:db8:1:2:3::4", "2001:db8:1:2::/64"},
+	} {
+		r := httptest.NewRequest("GET", "/", nil)
+		r.RemoteAddr = x.peer
+		if x.forwarded != "" {
+			r.Header.Set("X-Forwarded-For", x.forwarded)
+		}
+		if ip, c := a.clientIP(r).String(), a.Server.client(r); ip != x.ip || c != x.client {
+			t.Errorf("%+v: %s, %s", x, ip, c)
+		}
+	}
+}
+
+func TestAnonymousLimit(t *testing.T) {
+	a := newApp(t)
+	c := a.client()
+	for i := range 61 {
+		w := c.post("/invite/made-up", "login", "x")
+		if (w.Code == 429) != (i == 60) {
+			t.Fatalf("request %d: %d", i+1, w.Code)
+		}
+	}
+	has(t, c.get("/login"), 200)
 }
 
 func TestCrossOriginPost(t *testing.T) {

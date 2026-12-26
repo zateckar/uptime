@@ -23,7 +23,9 @@ import (
 
 var (
 	ErrBadLogin     = errors.New("The user name or password is wrong.")
-	ErrThrottled    = errors.New("Too many attempts for this user name. Wait 15 minutes and try again.")
+	ErrThrottled    = errors.New("Too many attempts. Wait 15 minutes and try again.")
+	ErrBusy         = errors.New("The server is busy. Try again in a moment.")
+	ErrPlain        = errors.New("This password is too easy to guess. Use more different characters.")
 	ErrWeakPassword = errors.New("Use a password of at least 12 characters.")
 	ErrLoginTaken   = errors.New("This user name is taken. Choose another one.")
 	ErrLastOwner    = errors.New("A workspace needs at least one owner. Make someone else an owner first.")
@@ -34,7 +36,16 @@ const (
 	minPassword    = 12
 	maxLogin       = 100
 	throttleWindow = 15 * time.Minute
-	throttleMax    = 10
+
+	// Attempts per window. A stranger who guesses is stopped by the first two.
+	// The third slows down many addresses guessing together, and is high so
+	// that nobody can easily lock someone else out.
+	maxPerPair    = 10  // one user name from one address
+	maxPerAddress = 30  // any user name from one address
+	maxPerLogin   = 200 // one user name from anywhere
+	maxAnonymous  = 60  // other requests without a session, per address
+
+	hashWait = 10 * time.Second
 )
 
 type User struct {
@@ -79,15 +90,16 @@ func (a *Auth) iterations() int {
 }
 
 // derive limits parallel hashing, so sign-in attempts cannot use up the CPU.
-func (a *Auth) derive(password string, salt []byte, iter int) []byte {
+func (a *Auth) derive(password string, salt []byte, iter int) ([]byte, error) {
 	a.once.Do(func() { a.hashing = make(chan struct{}, 2) })
-	a.hashing <- struct{}{}
+	select {
+	case a.hashing <- struct{}{}:
+	case <-time.After(hashWait):
+		return nil, ErrBusy
+	}
 	defer func() { <-a.hashing }()
 	k, err := pbkdf2.Key(sha256.New, password, salt, iter, 32)
-	if err != nil {
-		panic(err)
-	}
-	return k
+	return k, err
 }
 
 // Hash is a hashed password that is not yet encrypted for its user.
@@ -99,33 +111,45 @@ func (a *Auth) HashPassword(password string) (Hash, error) {
 	if utf8.RuneCountInString(password) < minPassword {
 		return Hash{}, ErrWeakPassword
 	}
+	different := map[rune]bool{}
+	for _, r := range password {
+		different[r] = true
+	}
+	if len(different) < 5 {
+		return Hash{}, ErrPlain
+	}
 	salt := make([]byte, 16)
 	rand.Read(salt)
 	iter := a.iterations()
+	key, err := a.derive(password, salt, iter)
+	if err != nil {
+		return Hash{}, err
+	}
 	enc := base64.RawStdEncoding.EncodeToString
-	return Hash{fmt.Sprintf("v1$%d$%s$%s", iter, enc(salt), enc(a.derive(password, salt, iter)))}, nil
+	return Hash{fmt.Sprintf("v1$%d$%s$%s", iter, enc(salt), enc(key))}, nil
 }
 
 func (a *Auth) seal(userID int64, h Hash) []byte {
 	return a.Box.Seal("password", strconv.FormatInt(userID, 10), []byte(h.s))
 }
 
-func (a *Auth) verify(userID int64, sealed []byte, password string) bool {
+func (a *Auth) verify(userID int64, sealed []byte, password string) (bool, error) {
 	plain, err := a.Box.Open("password", strconv.FormatInt(userID, 10), sealed)
 	if err != nil {
-		return false
+		return false, nil
 	}
 	p := strings.Split(string(plain), "$")
 	if len(p) != 4 || p[0] != "v1" {
-		return false
+		return false, nil
 	}
 	iter, err1 := strconv.Atoi(p[1])
 	salt, err2 := base64.RawStdEncoding.DecodeString(p[2])
 	want, err3 := base64.RawStdEncoding.DecodeString(p[3])
 	if err1 != nil || err2 != nil || err3 != nil {
-		return false
+		return false, nil
 	}
-	return subtle.ConstantTimeCompare(a.derive(password, salt, iter), want) == 1
+	key, err := a.derive(password, salt, iter)
+	return err == nil && subtle.ConstantTimeCompare(key, want) == 1, err
 }
 
 // CreateLocal adds a user who signs in with a password.
@@ -150,37 +174,65 @@ func (a *Auth) CreateLocal(tx *sql.Tx, name, login string, h Hash, admin bool) (
 	return id, err
 }
 
-// Login checks a password. Failures are counted per user name.
-func (a *Auth) Login(ctx context.Context, login, password string) (User, error) {
+// Login checks a password. Attempts are limited per address and user name.
+func (a *Auth) Login(ctx context.Context, login, password, address string) (User, error) {
 	login = strings.TrimSpace(login)
 	if len(login) > maxLogin { // nobody has such a name, so do not remember it
 		return User{}, ErrBadLogin
 	}
-	key := strings.ToLower(login)
-	if !a.attempt(key) {
+	name := strings.ToLower(login)
+	limits := []limit{{"address " + address, maxPerAddress}, {"pair " + address + " " + name, maxPerPair}, {"login " + name, maxPerLogin}}
+	if !a.attempt(limits...) {
 		return User{}, ErrThrottled
 	}
 	var id int64
 	var pw []byte
 	err := a.DB.R.QueryRowContext(ctx, "SELECT id,pw FROM users WHERE login=? AND pw IS NOT NULL", login).Scan(&id, &pw)
 	if errors.Is(err, sql.ErrNoRows) {
-		a.derive(password, make([]byte, 16), a.iterations()) // take as long as for a real user
+		if _, err := a.derive(password, make([]byte, 16), a.iterations()); err != nil { // take as long as for a real user
+			return User{}, err
+		}
 		return User{}, ErrBadLogin
 	}
 	if err != nil {
 		return User{}, err
 	}
-	if !a.verify(id, pw, password) {
+	if ok, err := a.verify(id, pw, password); err != nil {
+		return User{}, err
+	} else if !ok {
 		return User{}, ErrBadLogin
 	}
-	a.mu.Lock()
-	delete(a.attempts, key)
-	a.mu.Unlock()
+	a.forgive(limits...)
 	return a.User(ctx, id)
 }
 
-// attempt records a sign-in attempt and reports whether it may go ahead.
-func (a *Auth) attempt(key string) bool {
+// AllowAnonymous limits other requests of people who are not signed in.
+func (a *Auth) AllowAnonymous(address string) bool {
+	return a.attempt(limit{"anonymous " + address, maxAnonymous})
+}
+
+type limit struct {
+	key string
+	max int
+}
+
+// forgive takes back the attempt just made, because it succeeded, and clears
+// earlier mistakes of this person.
+func (a *Auth) forgive(limits ...limit) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	for _, l := range limits {
+		if v := a.attempts[l.key]; len(v) <= 1 || strings.HasPrefix(l.key, "pair ") {
+			delete(a.attempts, l.key)
+		} else {
+			a.attempts[l.key] = v[:len(v)-1]
+		}
+	}
+}
+
+// attempt records an attempt and reports whether it may go ahead. An attempt
+// refused by one limit does not count towards the others.
+func (a *Auth) attempt(limits ...limit) bool {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	now := a.now()
@@ -194,17 +246,25 @@ func (a *Auth) attempt(key string) bool {
 			}
 		}
 	}
-	keep := a.attempts[key][:0]
-	for _, t := range a.attempts[key] {
-		if now.Sub(t) < throttleWindow {
-			keep = append(keep, t)
+	for _, l := range limits {
+		keep := a.attempts[l.key][:0]
+		for _, t := range a.attempts[l.key] {
+			if now.Sub(t) < throttleWindow {
+				keep = append(keep, t)
+			}
+		}
+		if len(keep) == 0 {
+			delete(a.attempts, l.key)
+			continue
+		}
+		a.attempts[l.key] = keep
+		if len(keep) >= l.max {
+			return false
 		}
 	}
-	if len(keep) >= throttleMax {
-		a.attempts[key] = keep
-		return false
+	for _, l := range limits {
+		a.attempts[l.key] = append(a.attempts[l.key], now)
 	}
-	a.attempts[key] = append(keep, now)
 	return true
 }
 
@@ -213,14 +273,16 @@ func (a *Auth) SetPassword(ctx context.Context, userID int64, old, new string, k
 	if utf8.RuneCountInString(new) < minPassword {
 		return ErrWeakPassword
 	}
-	if !a.attempt(fmt.Sprintf("\x00id%d", userID)) {
+	if !a.attempt(limit{fmt.Sprintf("change %d", userID), maxPerPair}) {
 		return ErrThrottled
 	}
 	var pw []byte
 	if err := a.DB.R.QueryRowContext(ctx, "SELECT pw FROM users WHERE id=? AND pw IS NOT NULL", userID).Scan(&pw); err != nil {
 		return ErrBadLogin
 	}
-	if !a.verify(userID, pw, old) {
+	if ok, err := a.verify(userID, pw, old); err != nil {
+		return err
+	} else if !ok {
 		return errors.New("The current password is wrong.")
 	}
 	h, err := a.HashPassword(new)

@@ -22,6 +22,7 @@ import (
 var (
 	ErrFlow       = errors.New("This sign-in is no longer valid. Start again.")
 	ErrNotAllowed = errors.New("Your account is not allowed to use this app. Ask the administrator for access.")
+	ErrNeedInvite = errors.New("You need an invitation to use this app. Ask an owner for a link, open it, and sign in from there.")
 	ErrNoSetup    = errors.New("Create the first account before using single sign-on. The setup link is in the app's log.")
 )
 
@@ -209,11 +210,11 @@ func (p *Provider) exchange(ctx context.Context, code, verifier, nonce string) (
 	return c, c.validate(p.cfg.Issuer, p.cfg.ClientID, nonce, p.now())
 }
 
-// Allowed applies the allowlists. Without lists everyone may sign in; with
-// several lists, a match in any one is enough.
+// Allowed applies the allowlists. Without lists everyone passes, but new people
+// then need an invitation; with several lists, a match in any one is enough.
 func (p *Provider) Allowed(c Claims) bool {
 	l := p.cfg
-	if len(l.Subjects)+len(l.Emails)+len(l.Domains)+len(l.Groups) == 0 {
+	if !l.Restricted() {
 		return true
 	}
 	fold := func(list []string, v string) bool {
@@ -285,6 +286,10 @@ func (a *Auth) FinishOIDC(ctx context.Context, p *Provider, state, cookie, code 
 			email = c.Email
 		}
 		err := tx.QueryRow("SELECT user_id FROM identities WHERE issuer=? AND subject=?", c.Issuer, c.Subject).Scan(&user)
+		stranger := errors.Is(err, sql.ErrNoRows) && !p.cfg.Restricted()
+		if stranger && invite == "" { // anyone can have an account at a public provider
+			return ErrNeedInvite
+		}
 		switch {
 		case errors.Is(err, sql.ErrNoRows):
 			// The email never links accounts: another person may hold it.
@@ -311,6 +316,9 @@ func (a *Auth) FinishOIDC(ctx context.Context, p *Provider, state, cookie, code 
 			workspace, inviteErr = a.AcceptInvite(tx, invite, user, email)
 			if inviteErr != nil && !errors.Is(inviteErr, ErrInvite) {
 				return inviteErr
+			}
+			if inviteErr != nil && stranger {
+				return ErrNeedInvite // undoes the new account
 			}
 		}
 		return nil

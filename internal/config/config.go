@@ -15,8 +15,9 @@ type Config struct {
 	URL        *url.URL
 	Listen, DB string
 	Key        []byte
-	AllowCIDRs []netip.Prefix
-	OIDC       *OIDC // nil when single sign-on is off
+	AllowCIDRs []netip.Prefix // internal ranges that may be monitored
+	Proxies    []netip.Prefix // proxies whose X-Forwarded-For is believed
+	OIDC       *OIDC          // nil when single sign-on is off
 }
 
 type OIDC struct {
@@ -55,12 +56,11 @@ func Load(getenv func(string) string) (Config, error) {
 	if c.Key, err = ReadKey(getenv, "MONITOR_KEY"); err != nil {
 		return c, err
 	}
-	for _, s := range list(getenv("MONITOR_ALLOW_CIDRS")) {
-		p, err := netip.ParsePrefix(s)
-		if err != nil {
-			return c, fmt.Errorf("MONITOR_ALLOW_CIDRS: %q is not a network range such as 10.0.0.0/8", s)
-		}
-		c.AllowCIDRs = append(c.AllowCIDRs, p.Masked())
+	if c.AllowCIDRs, err = ranges(getenv, "MONITOR_ALLOW_CIDRS"); err != nil {
+		return c, err
+	}
+	if c.Proxies, err = ranges(getenv, "MONITOR_TRUSTED_PROXIES"); err != nil {
+		return c, err
 	}
 
 	if issuer := getenv("MONITOR_OIDC_ISSUER"); issuer != "" {
@@ -84,6 +84,22 @@ func Load(getenv func(string) string) (Config, error) {
 		c.OIDC = o
 	}
 	return c, nil
+}
+
+func ranges(getenv func(string) string, name string) (out []netip.Prefix, err error) {
+	for _, s := range list(getenv(name)) {
+		p, err := netip.ParsePrefix(s)
+		if err != nil {
+			return nil, fmt.Errorf("%s: %q is not a network range such as 10.0.0.0/8", name, s)
+		}
+		out = append(out, p.Masked())
+	}
+	return out, nil
+}
+
+// Restricted reports whether any allowlist is set.
+func (o OIDC) Restricted() bool {
+	return len(o.Subjects)+len(o.Emails)+len(o.Domains)+len(o.Groups) > 0
 }
 
 // ReadKey reads a 32-byte key from NAME or from the file named by NAME_FILE.

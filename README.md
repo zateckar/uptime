@@ -7,32 +7,46 @@ Watches HTTP and HTTPS addresses, explains failures, and tells Slack or Telegram
 - Certificate, DNS and domain registration details, and one warning per expiring certificate and channel
 - Workspaces with viewers, editors and owners, invitation links, and OpenID Connect sign-in
 
-## Start
+## Deploy
 
-1. Create a key. It encrypts header values, channel tokens and password hashes. Keep a copy outside this server.
+You need a server with Docker Compose, ports 80 and 443 open, and a domain name that points to it. Caddy obtains and renews the HTTPS certificate; the app itself is not reachable from outside.
 
-   ```
-   openssl rand -base64 32 > monitor_key
-   ```
-
-   The container's user (65532) must be able to read this file.
-
-2. Set `MONITOR_URL` in [compose.yaml](compose.yaml) to the address people will open, then start:
+1. Download [compose.yaml](compose.yaml) and [Caddyfile](Caddyfile) into an empty folder on the server, and set the domain name:
 
    ```
-   docker compose up -d --build
+   echo MONITOR_HOST=monitor.example.com > .env
    ```
 
-3. Read the setup link from the log and open it to create the first account:
+2. Create a key. It encrypts header values, channel tokens and password hashes. Keep a copy outside this server.
 
    ```
+   (umask 077 && openssl rand -base64 32 > monitor_key) && sudo chown 65532 monitor_key
+   ```
+
+3. Start, then read the setup link from the log and open it to create the first account:
+
+   ```
+   docker compose up -d
    docker compose logs monitor
    ```
 
    Each start prints a new link until the first account exists.
 
-To try it on your own machine without HTTPS, set `MONITOR_URL` to `http://localhost:8080`.
+To update, run `docker compose pull && docker compose up -d`. To stay on one version, set `UPTIME_VERSION` in `.env` to a tag such as `sha-1a2b3c4`.
 
+Each image has a signed record of the source and workflow it was built from:
+
+```
+gh attestation verify oci://ghcr.io/zateckar/uptime:latest --repo zateckar/uptime
+```
+
+### Try it on your own machine
+
+```
+openssl rand -base64 32 > monitor_key && chmod 644 monitor_key
+docker run --rm -p 127.0.0.1:8080:8080 -v uptime:/data -v "$PWD/monitor_key:/key:ro" \
+  -e MONITOR_KEY_FILE=/key -e MONITOR_URL=http://localhost:8080 ghcr.io/zateckar/uptime
+```
 > If you lose the key, the app does not start, and stored header values, channel tokens and passwords cannot be recovered.
 
 ## Settings
@@ -44,6 +58,7 @@ To try it on your own machine without HTTPS, set `MONITOR_URL` to `http://localh
 | `MONITOR_LISTEN` | Address to listen on | `:8080` |
 | `MONITOR_DB` | Database file. Use a local disk, not a network share | `/data/monitor.db` |
 | `MONITOR_ALLOW_CIDRS` | Internal ranges that may be monitored, such as `10.0.0.0/8,192.168.1.0/24` | none |
+| `MONITOR_TRUSTED_PROXIES` | Addresses of your reverse proxy, such as `172.31.250.2/32`. The app believes `X-Forwarded-For` only from these | none |
 | `HTTPS_PROXY`, `NO_PROXY` | Proxy for alerts, sign-in and registration lookups. Checks always connect directly | none |
 
 Private, loopback and link-local addresses are blocked unless you allow them, because anyone who can add a monitor could otherwise reach your internal network. Cloud metadata addresses stay blocked in any case.
@@ -60,26 +75,32 @@ Register this redirect address with your provider: `https://monitor.example.com/
 | `MONITOR_OIDC_CLIENT_ID` | Client ID |
 | `MONITOR_OIDC_CLIENT_SECRET` or `..._SECRET_FILE` | Client secret. Leave it out for a public client |
 | `MONITOR_OIDC_NAME` | Text on the button. Default: `Single sign-on` |
-| `MONITOR_OIDC_ALLOW_SUBJECTS`, `_ALLOW_EMAILS`, `_ALLOW_DOMAINS`, `_ALLOW_GROUPS` | Who may sign in, separated by commas. A match in any list is enough. Without lists, everyone at the provider may |
+| `MONITOR_OIDC_ALLOW_SUBJECTS`, `_ALLOW_EMAILS`, `_ALLOW_DOMAINS`, `_ALLOW_GROUPS` | Who may sign in, separated by commas. A match in any list is enough. Without lists, new people need an invitation |
 
 Emails and domains count only when the provider marks the address as verified. Groups come from the `groups` claim. Lists are checked at each sign-in; a session that has already started lasts up to 7 days. Signing in alone gives no access to a workspace: people also need an invitation.
 
-## Reverse proxy
+## Your own reverse proxy
 
-The app speaks plain HTTP and expects a proxy to add HTTPS. Pass the original `Host` header on. No other headers are needed. A minimal Caddy example:
+To use another proxy, remove `caddy` from compose.yaml and publish the app with `ports: ["127.0.0.1:8080:8080"]`. The proxy must:
 
-```
-monitor.example.com {
-    reverse_proxy 127.0.0.1:8080
-}
-```
+- pass on the original `Host` header; the app refuses other names
+- set `X-Forwarded-For`, and be listed in `MONITOR_TRUSTED_PROXIES`. Otherwise everyone shares one sign-in limit, and a stranger could use it up
+
+## Security
+
+- **Sign-in limits per 15 minutes:** 10 attempts for one user name from one address, 30 from one address, 200 for one user name from anywhere.
+- **For your firewall:** each refused sign-in is logged as `sign-in from ADDRESS refused`, for tools such as fail2ban.
+- **There is no second factor for passwords.** Use single sign-on with a provider that requires one, and keep a long random password for the administrator.
+- **The container** has no shell, runs without root rights, and can write only to `/data`.
+- **Updates:** a new image is built after every change, and the code is checked weekly for known vulnerabilities. Your server does not update itself.
+- **Report a problem** privately through the Security tab of this repository.
 
 ## Back up and restore
 
 Make a copy while the app runs:
 
 ```
-docker compose exec -T monitor /monitor backup - > backup.db
+(umask 077 && docker compose exec -T monitor /monitor backup - > backup.db)
 ```
 
 The volume needs free space for a second copy while this runs. To restore, use the key the backup was made with:
@@ -103,7 +124,7 @@ docker compose exec monitor /monitor reset-password USER
 ## Replace the key
 
 ```
-openssl rand -base64 32 > monitor_key_new
+(umask 077 && openssl rand -base64 32 > monitor_key_new) && sudo chown 65532 monitor_key_new
 docker compose stop
 docker compose run --rm -v "$PWD/monitor_key_new:/new:ro" -e MONITOR_NEW_KEY_FILE=/new monitor rotate-key
 mv monitor_key_new monitor_key

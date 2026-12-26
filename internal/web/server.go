@@ -9,6 +9,7 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"monitor/internal/alert"
@@ -31,6 +32,8 @@ type Server struct {
 	Enricher *enrich.Enricher
 	OIDC     *auth.Provider // nil when single sign-on is off
 	Now      func() time.Time
+
+	warnProxy sync.Once
 }
 
 func (s *Server) now() time.Time {
@@ -101,9 +104,9 @@ func (s *Server) Handler() http.Handler {
 	})
 	mux.HandleFunc("GET /static/{file}", static)
 	for p, h := range map[string]handler{
-		"GET /login": s.loginPage, "POST /login": s.login, "GET /setup": s.setupPage, "POST /setup": s.setup,
-		"GET /invite/{token}": s.invitePage, "POST /invite/{token}": s.inviteAccept,
-		"GET /oidc/start": s.oidcStart, "GET /oidc/callback": s.oidcCallback,
+		"GET /login": s.loginPage, "POST /login": s.login, "GET /setup": s.setupPage, "POST /setup": s.anonymous(s.setup),
+		"GET /invite/{token}": s.invitePage, "POST /invite/{token}": s.anonymous(s.inviteAccept),
+		"GET /oidc/start": s.anonymous(s.oidcStart), "GET /oidc/callback": s.anonymous(s.oidcCallback),
 	} {
 		mux.HandleFunc(p, s.open(h))
 	}
@@ -125,12 +128,13 @@ func (s *Server) Handler() http.Handler {
 	inner := guard.Handler(mux)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		h := w.Header()
-		h.Set("Content-Security-Policy", csp)
-		h.Set("X-Content-Type-Options", "nosniff")
-		h.Set("Referrer-Policy", "same-origin")
-		h.Set("Cache-Control", "no-store")
+		secure(h)
 		if !s.Cfg.Local() {
 			h.Set("Strict-Transport-Security", "max-age=31536000")
+		}
+		if r.URL.Path != "/healthz" && !s.rightHost(r) {
+			http.Error(w, "This address does not belong to the app.", http.StatusMisdirectedRequest)
+			return
 		}
 		r.Body = http.MaxBytesReader(w, r.Body, 64<<10)
 		inner.ServeHTTP(w, r)

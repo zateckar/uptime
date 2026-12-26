@@ -292,8 +292,11 @@ func serve(ctx context.Context, getenv func(string) string) error {
 	if err != nil {
 		return err
 	}
-	srv := &http.Server{Handler: a.web.Handler(), ReadHeaderTimeout: 10 * time.Second, ReadTimeout: 30 * time.Second, WriteTimeout: time.Minute, IdleTimeout: 2 * time.Minute}
+	srv := &http.Server{Handler: a.web.Handler(), ReadHeaderTimeout: 10 * time.Second, ReadTimeout: 30 * time.Second, WriteTimeout: time.Minute, IdleTimeout: 2 * time.Minute, MaxHeaderBytes: 32 << 10}
 	log.Printf("listening on %s, serving %s", ln.Addr(), cfg.URL)
+	if o := cfg.OIDC; o != nil && !o.Restricted() {
+		log.Print("single sign-on has no allowlist: people without an account need an invitation")
+	}
 	if token != "" {
 		fmt.Printf("Open %s/setup?token=%s to create the first account\n", cfg.URL, token)
 	}

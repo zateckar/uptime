@@ -32,6 +32,7 @@ func TestLoadRejects(t *testing.T) {
 		"both keys":  {env("MONITOR_URL", "https://m.example.com", "MONITOR_KEY", key, "MONITOR_KEY_FILE", file), "MONITOR_KEY"},
 		"short key":  {env("MONITOR_URL", "https://m.example.com", "MONITOR_KEY", base64.StdEncoding.EncodeToString(make([]byte, 31))), "MONITOR_KEY"},
 		"bad cidr":   {env("MONITOR_URL", "https://m.example.com", "MONITOR_KEY", key, "MONITOR_ALLOW_CIDRS", "10.0.0.0"), "MONITOR_ALLOW_CIDRS"},
+		"bad proxy":  {env("MONITOR_URL", "https://m.example.com", "MONITOR_KEY", key, "MONITOR_TRUSTED_PROXIES", "proxy"), "MONITOR_TRUSTED_PROXIES"},
 		"http oidc":  {env("MONITOR_URL", "https://m.example.com", "MONITOR_KEY", key, "MONITOR_OIDC_ISSUER", "http://idp.example.com"), "MONITOR_OIDC_ISSUER"},
 	} {
 		if _, err := Load(tc.get); err == nil || !strings.Contains(err.Error(), tc.want) {

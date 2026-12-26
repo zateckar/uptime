@@ -159,13 +159,13 @@ Measurements stop growing after 90 days. Only incidents and alerts keep growing,
 
 **Header values** are write-only: the UI shows names and "stored", never the value.
 
-**Passwords.** PBKDF2-HMAC-SHA-256 with 600,000 iterations and a per-user salt, then encrypted. Argon2id resists GPUs better but adds `golang.org/x/crypto`; encryption means a stolen database alone cannot be cracked. Sign-in is rate-limited.
+**Passwords.** PBKDF2-HMAC-SHA-256 with 600,000 iterations and a per-user salt, then encrypted. Argon2id resists GPUs better but adds `golang.org/x/crypto`; encryption means a stolen database alone cannot be cracked. Sign-in is limited per address and user name, so strangers can neither guess for long nor lock someone out.
 
 **Sessions.** Random 256-bit token in a `__Host-` cookie; only its SHA-256 is stored. 12 h idle, 7 days absolute. Users can revoke any session; a password change revokes the others.
 
-**Web.** Strict CSP with no inline script, automatic template escaping, and Go's `CrossOriginProtection` against CSRF. HTTPS is required except on localhost.
+**Web.** Strict CSP with no inline script, automatic template escaping, and Go's `CrossOriginProtection` against CSRF. HTTPS is required except on localhost. Requests for other host names are refused. The client's address comes from `X-Forwarded-For` only when the proxy is trusted.
 
-**OIDC.** Discovery, PKCE S256, state, nonce, and JWKS with refetch on an unknown key. Accepts RS256, PS256 and ES256; never `none` or HMAC. Validates issuer, audience, `azp`, expiry, issue time and nonce. Accounts are keyed by `(issuer, subject)`, never matched by email. Optional allowlists cover subjects, verified emails, email domains and groups. One provider, configured by environment variables.
+**OIDC.** Discovery, PKCE S256, state, nonce, and JWKS with refetch on an unknown key. Accepts RS256, PS256 and ES256; never `none` or HMAC. Validates issuer, audience, `azp`, expiry, issue time and nonce. Accounts are keyed by `(issuer, subject)`, never matched by email. Optional allowlists cover subjects, verified emails, email domains and groups; without one, new people need an invitation. One provider, configured by environment variables.
 
 ## 9. Workspaces and roles
 
@@ -217,7 +217,8 @@ Pages are complete HTML with real URLs and forms; everything works without JavaS
 
 ## 12. Image
 
-- Multi-stage build: static musl binary, then `FROM scratch` with the binary and CA certificates.
+- Multi-stage build: static musl binary, then Google's `distroless/static` base, which adds CA certificates and a non-root user but no shell.
+- GitHub Actions tests each change, starts the image and checks it, then publishes it to `ghcr.io` with a signed build record.
 - Runs as a non-root user with a read-only root filesystem; only `/data` is writable.
 - `HEALTHCHECK` calls `monitor healthcheck`, so no shell or curl is needed.
 - Builds offline from `vendor/` once the pinned base image is present.

@@ -90,7 +90,7 @@ func readable(path string, key []byte) error {
 		return err
 	}
 	defer db.Close()
-	_, err1 := (&auth.Auth{DB: db, Box: box(key), Iterations: 1000}).Login(ctx, "ada", pw)
+	_, err1 := (&auth.Auth{DB: db, Box: box(key), Iterations: 1000}).Login(ctx, "ada", pw, "198.51.100.7")
 	m, err2 := (&monitors.Repo{DB: db, Box: box(key)}).Get(ctx, 1, 1, true)
 	c, err3 := (&alert.Channels{DB: db, Box: box(key)}).Get(ctx, 1, 1)
 	if err := errors.Join(err1, err2, err3); err != nil {

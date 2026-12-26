@@ -26,6 +26,7 @@ func (s *Server) signIn(w http.ResponseWriter, r *http.Request, user int64) erro
 	if err != nil {
 		return err
 	}
+	log.Printf("user %d signed in from %s", user, s.clientIP(r))
 	s.setCookie(w, "session", token, 7*86400)
 	return nil
 }
@@ -54,12 +55,17 @@ func (s *Server) loginPage(w http.ResponseWriter, r *http.Request, u ctxUser) er
 }
 
 func (s *Server) login(w http.ResponseWriter, r *http.Request, _ ctxUser) error {
-	u, err := s.Auth.Login(r.Context(), r.PostFormValue("login"), r.PostFormValue("password"))
+	u, err := s.Auth.Login(r.Context(), r.PostFormValue("login"), r.PostFormValue("password"), s.client(r))
+	if err != nil {
+		log.Printf("sign-in from %s refused: %v", s.clientIP(r), err) // no names: people type passwords there by mistake
+	}
 	switch {
 	case errors.Is(err, auth.ErrBadLogin):
 		return s.loginView(w, r, http.StatusUnprocessableEntity, err.Error())
 	case errors.Is(err, auth.ErrThrottled):
 		return s.loginView(w, r, http.StatusTooManyRequests, err.Error())
+	case errors.Is(err, auth.ErrBusy):
+		return s.loginView(w, r, http.StatusServiceUnavailable, err.Error())
 	case err != nil:
 		return err
 	}
@@ -256,6 +262,7 @@ func (s *Server) accountSave(w http.ResponseWriter, r *http.Request, u ctxUser) 
 		}
 		return err
 	}
+	log.Printf("user %d changed their password from %s", u.ID, s.clientIP(r))
 	s.flash(w, "Password changed. Your other sessions were signed out.", true)
 	return redirect(w, r, "/account")
 }

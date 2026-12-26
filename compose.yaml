@@ -1,25 +1,59 @@
+# Production setup: Caddy gets and renews the HTTPS certificate, and only
+# Caddy is reachable from outside. See README.md.
 services:
   monitor:
-    build: .
-    image: monitor
+    image: ghcr.io/zateckar/uptime:${UPTIME_VERSION:-latest}
     restart: unless-stopped
-    ports:
-      - "127.0.0.1:8080:8080" # your reverse proxy adds HTTPS
     environment:
-      MONITOR_URL: https://monitor.example.com
+      MONITOR_URL: https://${MONITOR_HOST:?Set MONITOR_HOST in the file .env}
       MONITOR_KEY_FILE: /run/secrets/monitor_key
+      MONITOR_TRUSTED_PROXIES: 172.31.250.2/32 # Caddy, below
       # MONITOR_ALLOW_CIDRS: 10.0.0.0/8
-    secrets:
-      - monitor_key
-    volumes:
-      - data:/data
+      GOMEMLIMIT: 300MiB
+    secrets: [monitor_key]
+    volumes: ["data:/data"]
+    networks: [web]
     read_only: true
     cap_drop: [ALL]
     security_opt: ["no-new-privileges:true"]
+    mem_limit: 384m
+    pids_limit: 200
+    logging: &logging
+      driver: json-file
+      options: { max-size: 10m, max-file: "5" }
+
+  caddy:
+    image: caddy:2.11-alpine@sha256:003a97808e781aa9f7e75cc2f43d34d461099031faf5e20faefb9f61126836f0
+    restart: unless-stopped
+    depends_on: [monitor]
+    environment:
+      MONITOR_HOST: ${MONITOR_HOST}
+    ports: ["80:80", "443:443", "443:443/udp"]
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    networks:
+      web:
+        ipv4_address: 172.31.250.2
+    read_only: true
+    cap_drop: [ALL]
+    cap_add: [NET_BIND_SERVICE]
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: 256m
+    pids_limit: 200
+    logging: *logging
 
 secrets:
   monitor_key:
     file: ./monitor_key
 
+networks:
+  web:
+    ipam:
+      config: [{ subnet: 172.31.250.0/28 }]
+
 volumes:
   data:
+  caddy_data:
+  caddy_config:
