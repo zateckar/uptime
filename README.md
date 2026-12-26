@@ -53,6 +53,17 @@ docker run --rm -p 127.0.0.1:8080:8080 -v uptime:/data -v "$PWD/monitor_key:/key
 
 ## Settings
 
+**With compose.yaml**, you set only these, in the file `.env`:
+
+| Variable | Meaning | Default |
+|---|---|---|
+| `MONITOR_HOST` | Your domain name, such as `monitor.example.com` | required |
+| `UPTIME_VERSION` | Image tag to run | `latest` |
+
+compose.yaml already sets `MONITOR_URL` (to `https://` and your `MONITOR_HOST`), `MONITOR_KEY_FILE` and `MONITOR_TRUSTED_PROXIES`. Add any other setting below under `environment:` of the `monitor` service.
+
+**The app itself** reads these. It does not know `MONITOR_HOST`, so with plain `docker run` you set `MONITOR_URL` yourself:
+
 | Variable | Meaning | Default |
 |---|---|---|
 | `MONITOR_URL` | Address people open, with `https://`. The app refuses other host names and builds its links from it, with any proxy. Plain `http://` works only for localhost | required |
