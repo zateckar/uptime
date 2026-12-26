@@ -1,0 +1,4 @@
+{{define "content"}}<form method="post" action="/setup"><div class="body">{{template "error" .D.Err}}
+<p>This account manages workspaces and becomes the owner of the first one.</p>
+<input type="hidden" name="token" value="{{.D.Token}}">{{range .D.Fields}}{{template "field" .}}{{end}}</div>
+<div class="end"><button class="go">Create account</button></div></form>{{end}}

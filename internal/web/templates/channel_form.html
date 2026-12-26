@@ -1,0 +1,3 @@
+{{define "content"}}<main class="main wide"><section class="win"><h1>{{.Title}}</h1>{{with .D}}<form method="post" action="{{.Action}}"><div class="body">{{template "error" .Error}}<p>{{.Help}}</p><input type="hidden" name="kind" value="{{.Kind}}">{{range .Fields}}{{template "field" .}}{{end}}</div>
+<div class="end"><a class="btn" href="{{.Back}}" data-close>Cancel</a><button class="go">{{.Submit}}</button></div></form>
+{{if .ID}}<details class="danger"><summary>Delete this channel</summary><form method="post" action="/w/{{.WS}}/channels/{{.ID}}/delete"><p>{{.Used}} will no longer send alerts here. Past alerts stay in the list.</p><button>Delete channel</button></form></details>{{end}}{{end}}</section></main>{{end}}

@@ -1,0 +1,3 @@
+{{define "content"}}<main class="main wide"><h1>Incidents and alerts</h1><div data-live="events">
+{{if .D.Events}}{{template "events" .D.Events}}{{else}}<p class="empty">{{if .D.Paged}}There are no older incidents.{{else}}No incidents yet. They appear here when a monitor fails several times in a row, or a certificate is about to expire.{{end}}</p>{{end}}
+<p class="pager">{{if .D.Paged}}<a href="/w/{{.D.WS}}/incidents">Show newest</a>{{end}}{{with .D.Older}} <a href="{{.}}">Show older</a>{{end}}</p></div></main>{{end}}
