@@ -9,7 +9,7 @@ Watches HTTP and HTTPS addresses, explains failures, and tells Slack or Telegram
 
 ## Deploy
 
-You need a server with Docker Compose, ports 80 and 443 open, and a domain name that points to it. Caddy obtains and renews the HTTPS certificate; the app itself is not reachable from outside.
+You need a server with Docker Compose, ports 80 and 443 open, and a domain name that points to its IPv4 address (an A record, no AAAA record). Caddy obtains and renews the HTTPS certificate; the app itself is not reachable from outside.
 
 1. Download [compose.yaml](compose.yaml) and [Caddyfile](Caddyfile) into an empty folder on the server, and set the domain name:
 

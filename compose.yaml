@@ -28,7 +28,9 @@ services:
     depends_on: [monitor]
     environment:
       MONITOR_HOST: ${MONITOR_HOST}
-    ports: ["80:80", "443:443", "443:443/udp"]
+    # IPv4 only: Docker can hide the address of IPv6 visitors, who would then
+    # all share one sign-in limit.
+    ports: ["0.0.0.0:80:80", "0.0.0.0:443:443", "0.0.0.0:443:443/udp"]
     volumes:
       - ./Caddyfile:/etc/caddy/Caddyfile:ro
       - caddy_data:/data
@@ -51,7 +53,8 @@ secrets:
 networks:
   web:
     ipam:
-      config: [{ subnet: 172.31.250.0/28 }]
+      # Automatic addresses come from the upper half, so none takes Caddy's.
+      config: [{ subnet: 172.31.250.0/28, ip_range: 172.31.250.8/29 }]
 
 volumes:
   data:

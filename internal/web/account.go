@@ -15,7 +15,7 @@ import (
 
 // safeNext accepts only paths of this app.
 func safeNext(s string) string {
-	if !strings.HasPrefix(s, "/") || strings.HasPrefix(s, "//") || strings.ContainsAny(s, "\\\r\n\t") {
+	if !strings.HasPrefix(s, "/") || strings.HasPrefix(s, "//") || strings.HasPrefix(s, `/\`) || strings.ContainsAny(s, "\\\r\n\t") {
 		return "/"
 	}
 	return s

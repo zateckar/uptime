@@ -15,6 +15,6 @@ COPY --from=build --chown=65532:65532 --chmod=700 /out/data /data
 USER 65532:65532
 VOLUME /data
 EXPOSE 8080
-HEALTHCHECK --interval=30s --timeout=5s --start-period=10s CMD ["/monitor", "healthcheck"]
+HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --start-interval=1s CMD ["/monitor", "healthcheck"]
 ENTRYPOINT ["/monitor"]
 CMD ["serve"]

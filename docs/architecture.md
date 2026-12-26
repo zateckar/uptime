@@ -14,14 +14,14 @@ One small container that watches HTTP(S) endpoints, explains failures (DNS, TCP,
 | | A. Go (recommended) | B. Node 26 | C. Rust |
 |---|---|---|---|
 | Third-party packages | **1** (`mattn/go-sqlite3`) | 0 (`node:sqlite`) | dozens, including transitive crates |
-| Image | about 12-13 MB, `FROM scratch` | well over 100 MB; ships the runtime | about 10 MB |
+| Image | 16.4 MB measured, distroless | well over 100 MB; ships the runtime | about 10 MB |
 | Phase timings, TLS details, HTML templates, JWT signature primitives | standard library | mostly built in; templates by hand | crates |
 | SQLite | C library compiled into the binary | built in, synchronous: slow queries block checks | crate |
 | Vendoring | built in: `go mod vendor` | nothing to vendor | `cargo vendor`, large tree |
 
 **Pick: Go.** Node has fewer packages, but its runtime makes the image roughly ten times larger. Rust saves little space and costs far more dependencies.
 
-Evidence: a stripped Linux binary with `net/http`, TLS, templates, HKDF, PBKDF2 and time zones measured 9.57 MB with Go 1.27.5. The 12-13 MB figure adds an estimate for SQLite, CA certificates and our code. `go-sqlite3` v1.14.55 has no dependencies of its own and contains the SQLite C source.
+Evidence: a stripped Linux binary with `net/http`, TLS, templates, HKDF, PBKDF2 and time zones measured 9.57 MB with Go 1.27.5. The finished image measures 16.4 MB with SQLite, our code and the distroless base (CA certificates, time zones). `go-sqlite3` v1.14.55 has no dependencies of its own and contains the SQLite C source.
 
 ### C++ with cpp-httplib, considered
 
@@ -30,7 +30,7 @@ Checked against [cpp-httplib](https://github.com/yhirose/cpp-httplib) v0.72.0 (1
 **For**
 - A single MIT-licensed header, trivial to vendor, containing both a server and a client.
 - SQLite's C API is called directly, with no binding at all.
-- Probably the smallest image and memory use: an estimated 4-8 MB with Mbed TLS, against 12-13 MB for Go. Not measured.
+- Probably the smallest image and memory use: an estimated 4-8 MB with Mbed TLS, against 16.4 MB for Go. Not measured.
 - Its blocking, thread-pool model is fine for this app's web traffic.
 
 **Against**
@@ -41,7 +41,7 @@ Checked against [cpp-httplib](https://github.com/yhirose/cpp-httplib) v0.72.0 (1
 - **Patching.** At least eight security advisories were published between May and October 2026, four of them high severity. They include cookies kept on cross-origin redirects and skipped certificate checks for IP hosts with Mbed TLS or wolfSSL. They are fixed openly, but each one means a vendored update, as do those of the TLS library.
 - **More code** for OIDC, encryption and concurrency, all of it security-sensitive.
 
-**Decided: Go.** C++ saves perhaps 5-8 MB and costs more dependencies, more code and more risk. Choose it only if image or memory size is a hard limit, or your team maintains C++ and not Go.
+**Decided: Go.** C++ saves perhaps 8-12 MB and costs more dependencies, more code and more risk. Choose it only if image or memory size is a hard limit, or your team maintains C++ and not Go.
 
 ### Not used
 
