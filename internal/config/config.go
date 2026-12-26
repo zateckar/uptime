@@ -12,7 +12,7 @@ import (
 )
 
 type Config struct {
-	URL        *url.URL
+	URL        *url.URL // address people open, from MONITOR_HOST
 	Listen, DB string
 	Key        []byte
 	AllowCIDRs []netip.Prefix // internal ranges that may be monitored
@@ -40,16 +40,16 @@ func IsLoopback(host string) bool {
 func Load(getenv func(string) string) (Config, error) {
 	c := Config{Listen: or(getenv("MONITOR_LISTEN"), ":8080"), DB: or(getenv("MONITOR_DB"), "/data/monitor.db")}
 
-	raw := getenv("MONITOR_URL")
-	if raw == "" {
-		return c, errors.New("MONITOR_URL is not set. Use the address people open, such as https://monitor.example.com")
+	host := strings.ToLower(getenv("MONITOR_HOST"))
+	if host == "" {
+		return c, errors.New("MONITOR_HOST is not set. Use your domain name, such as monitor.example.com")
 	}
-	u, err := url.Parse(strings.TrimRight(raw, "/"))
-	if err != nil || u.Host == "" || (u.Path != "" && u.Path != "/") || u.RawQuery != "" {
-		return c, fmt.Errorf("MONITOR_URL %q must be an address without a path, such as https://monitor.example.com", raw)
+	u, err := url.Parse("https://" + host)
+	if err != nil || u.Host != host || u.Hostname() == "" || strings.ContainsAny(host, ",*") {
+		return c, fmt.Errorf("MONITOR_HOST %q must be only a domain name, such as monitor.example.com, without https:// or a path", host)
 	}
-	if u.Scheme != "https" && !(u.Scheme == "http" && IsLoopback(u.Hostname())) {
-		return c, errors.New("MONITOR_URL must start with https:// (http:// is allowed only for localhost)")
+	if IsLoopback(u.Hostname()) {
+		u.Scheme = "http"
 	}
 	c.URL = u
 

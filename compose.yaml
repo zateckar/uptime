@@ -5,7 +5,7 @@ services:
     image: ghcr.io/zateckar/uptime:${UPTIME_VERSION:-latest}
     restart: unless-stopped
     environment:
-      MONITOR_URL: https://${MONITOR_HOST:?Set MONITOR_HOST in the file .env}
+      MONITOR_HOST: ${MONITOR_HOST:?Set MONITOR_HOST in the file .env}
       MONITOR_KEY_FILE: /run/secrets/monitor_key
       MONITOR_TRUSTED_PROXIES: 172.31.250.2/32 # Caddy, below
       # MONITOR_ALLOW_CIDRS: 10.0.0.0/8

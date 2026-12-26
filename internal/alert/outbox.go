@@ -16,7 +16,7 @@ const giveUp = 24 * time.Hour
 // waiting; done is the time it ended, and error is empty if it was delivered.
 type Outbox struct {
 	*Channels
-	BaseURL string // MONITOR_URL, for links
+	BaseURL string // address of this app, for links
 	Client  *http.Client
 	Now     func() time.Time
 

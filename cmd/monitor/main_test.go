@@ -275,7 +275,7 @@ func TestServeAndHealthcheck(t *testing.T) {
 	ln, _ := net.Listen("tcp", "127.0.0.1:0")
 	addr := ln.Addr().String()
 	ln.Close()
-	e := env("MONITOR_URL", "http://localhost", "MONITOR_KEY", base64.StdEncoding.EncodeToString(key1), "MONITOR_DB", filepath.Join(t.TempDir(), "x.db"), "MONITOR_LISTEN", addr)
+	e := env("MONITOR_HOST", "localhost", "MONITOR_KEY", base64.StdEncoding.EncodeToString(key1), "MONITOR_DB", filepath.Join(t.TempDir(), "x.db"), "MONITOR_LISTEN", addr)
 	if healthcheck(e) == nil {
 		t.Fatal("healthy before the start")
 	}

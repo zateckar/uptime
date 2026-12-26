@@ -25,15 +25,18 @@ func TestLoadRejects(t *testing.T) {
 		get  func(string) string
 		want string
 	}{
-		"no url":     {env("MONITOR_KEY", key), "MONITOR_URL"},
-		"plain http": {env("MONITOR_URL", "http://monitor.example.com", "MONITOR_KEY", key), "MONITOR_URL"},
-		"path":       {env("MONITOR_URL", "https://example.com/monitor", "MONITOR_KEY", key), "MONITOR_URL"},
-		"no key":     {env("MONITOR_URL", "https://m.example.com"), "MONITOR_KEY"},
-		"both keys":  {env("MONITOR_URL", "https://m.example.com", "MONITOR_KEY", key, "MONITOR_KEY_FILE", file), "MONITOR_KEY"},
-		"short key":  {env("MONITOR_URL", "https://m.example.com", "MONITOR_KEY", base64.StdEncoding.EncodeToString(make([]byte, 31))), "MONITOR_KEY"},
-		"bad cidr":   {env("MONITOR_URL", "https://m.example.com", "MONITOR_KEY", key, "MONITOR_ALLOW_CIDRS", "10.0.0.0"), "MONITOR_ALLOW_CIDRS"},
-		"bad proxy":  {env("MONITOR_URL", "https://m.example.com", "MONITOR_KEY", key, "MONITOR_TRUSTED_PROXIES", "proxy"), "MONITOR_TRUSTED_PROXIES"},
-		"http oidc":  {env("MONITOR_URL", "https://m.example.com", "MONITOR_KEY", key, "MONITOR_OIDC_ISSUER", "http://idp.example.com"), "MONITOR_OIDC_ISSUER"},
+		"no host":   {env("MONITOR_KEY", key), "MONITOR_HOST"},
+		"scheme":    {env("MONITOR_HOST", "https://monitor.example.com", "MONITOR_KEY", key), "MONITOR_HOST"},
+		"path":      {env("MONITOR_HOST", "example.com/monitor", "MONITOR_KEY", key), "MONITOR_HOST"},
+		"two hosts": {env("MONITOR_HOST", "a.example.com,b.example.com", "MONITOR_KEY", key), "MONITOR_HOST"},
+		"user":      {env("MONITOR_HOST", "me@example.com", "MONITOR_KEY", key), "MONITOR_HOST"},
+		"only port": {env("MONITOR_HOST", ":8080", "MONITOR_KEY", key), "MONITOR_HOST"},
+		"no key":    {env("MONITOR_HOST", "m.example.com"), "MONITOR_KEY"},
+		"both keys": {env("MONITOR_HOST", "m.example.com", "MONITOR_KEY", key, "MONITOR_KEY_FILE", file), "MONITOR_KEY"},
+		"short key": {env("MONITOR_HOST", "m.example.com", "MONITOR_KEY", base64.StdEncoding.EncodeToString(make([]byte, 31))), "MONITOR_KEY"},
+		"bad cidr":  {env("MONITOR_HOST", "m.example.com", "MONITOR_KEY", key, "MONITOR_ALLOW_CIDRS", "10.0.0.0"), "MONITOR_ALLOW_CIDRS"},
+		"bad proxy": {env("MONITOR_HOST", "m.example.com", "MONITOR_KEY", key, "MONITOR_TRUSTED_PROXIES", "proxy"), "MONITOR_TRUSTED_PROXIES"},
+		"http oidc": {env("MONITOR_HOST", "m.example.com", "MONITOR_KEY", key, "MONITOR_OIDC_ISSUER", "http://idp.example.com"), "MONITOR_OIDC_ISSUER"},
 	} {
 		if _, err := Load(tc.get); err == nil || !strings.Contains(err.Error(), tc.want) {
 			t.Errorf("%s: got %v, want an error naming %s", name, err, tc.want)
@@ -44,12 +47,29 @@ func TestLoadRejects(t *testing.T) {
 func TestLoad(t *testing.T) {
 	file := filepath.Join(t.TempDir(), "k")
 	os.WriteFile(file, []byte(key+"\n"), 0o600)
-	c, err := Load(env("MONITOR_URL", "http://localhost:8080/", "MONITOR_KEY_FILE", file, "MONITOR_ALLOW_CIDRS", "10.0.0.0/8, 192.168.1.0/24",
+	c, err := Load(env("MONITOR_HOST", "localhost:8080", "MONITOR_KEY_FILE", file, "MONITOR_ALLOW_CIDRS", "10.0.0.0/8, 192.168.1.0/24",
 		"MONITOR_OIDC_ISSUER", "https://idp.example.com", "MONITOR_OIDC_CLIENT_ID", "x", "MONITOR_OIDC_ALLOW_DOMAINS", "example.com"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	if !c.Local() || c.Listen != ":8080" || c.DB != "/data/monitor.db" || len(c.AllowCIDRs) != 2 || c.OIDC.Domains[0] != "example.com" {
 		t.Errorf("unexpected config: %+v", c)
+	}
+}
+
+func TestHost(t *testing.T) {
+	for host, want := range map[string]string{
+		"monitor.example.com": "https://monitor.example.com",
+		"Monitor.Example.com": "https://monitor.example.com",
+		"m.example.com:8443":  "https://m.example.com:8443",
+		"localhost.evil.com":  "https://localhost.evil.com",
+		"localhost:8080":      "http://localhost:8080",
+		"127.0.0.1:8080":      "http://127.0.0.1:8080",
+		"[::1]:8080":          "http://[::1]:8080",
+	} {
+		c, err := Load(env("MONITOR_HOST", host, "MONITOR_KEY", key))
+		if err != nil || c.URL.String() != want {
+			t.Errorf("%s: got %v, %v, want %s", host, c.URL, err, want)
+		}
 	}
 }

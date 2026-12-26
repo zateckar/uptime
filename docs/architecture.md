@@ -226,7 +226,7 @@ Pages are complete HTML with real URLs and forms; everything works without JavaS
 
 ```
 docker run -d -p 8080:8080 -v monitor:/data \
-  -e MONITOR_URL=https://monitor.example.com \
+  -e MONITOR_HOST=monitor.example.com \
   -e MONITOR_KEY_FILE=/run/secrets/monitor_key \
   -v ./monitor_key:/run/secrets/monitor_key:ro monitor
 ```

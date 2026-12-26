@@ -5,7 +5,7 @@ image=$1
 dir=$(mktemp -d)
 name=uptime-smoke-$$
 opts=(--read-only --cap-drop ALL --security-opt no-new-privileges -v "$name:/data" -v "$dir/key:/key:ro" -v "$dir/new:/new:ro"
-  -e MONITOR_URL=http://localhost:8080 -e MONITOR_KEY_FILE=/key)
+  -e MONITOR_HOST=localhost:8080 -e MONITOR_KEY_FILE=/key)
 clean() {
   docker rm -f "$name" >/dev/null 2>&1 || true
   docker volume rm "$name" >/dev/null 2>&1 || true

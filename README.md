@@ -13,7 +13,7 @@ You need a server with Docker Compose, port 443 open, and a domain name that poi
 
 Port 80 is optional. If it is open, Caddy redirects `http://` visitors to HTTPS and has a second way to prove to the certificate authority that the domain is yours.
 
-1. Download [compose.yaml](compose.yaml) and [Caddyfile](Caddyfile) into an empty folder on the server, and set the domain name, without `https://`. Caddy gets the certificate for it, and compose.yaml builds `MONITOR_URL` from it:
+1. Download [compose.yaml](compose.yaml) and [Caddyfile](Caddyfile) into an empty folder on the server, and set the domain name, without `https://`. The app and Caddy both use it:
 
    ```
    echo MONITOR_HOST=monitor.example.com > .env
@@ -47,26 +47,17 @@ gh attestation verify oci://ghcr.io/zateckar/uptime:latest --repo zateckar/uptim
 ```
 openssl rand -base64 32 > monitor_key && chmod 644 monitor_key
 docker run --rm -p 127.0.0.1:8080:8080 -v uptime:/data -v "$PWD/monitor_key:/key:ro" \
-  -e MONITOR_KEY_FILE=/key -e MONITOR_URL=http://localhost:8080 ghcr.io/zateckar/uptime
+  -e MONITOR_KEY_FILE=/key -e MONITOR_HOST=localhost:8080 ghcr.io/zateckar/uptime
 ```
 > If you lose the key, the app does not start, and stored header values, channel tokens and passwords cannot be recovered.
 
 ## Settings
 
-**With compose.yaml**, you set only these, in the file `.env`:
+With compose.yaml, only `MONITOR_HOST` is needed, in the file `.env`. compose.yaml already sets the key file and the trusted proxy; add other settings under `environment:` of the `monitor` service. To run a certain version, set `UPTIME_VERSION` in `.env` to an image tag.
 
 | Variable | Meaning | Default |
 |---|---|---|
-| `MONITOR_HOST` | Your domain name, such as `monitor.example.com` | required |
-| `UPTIME_VERSION` | Image tag to run | `latest` |
-
-compose.yaml already sets `MONITOR_URL` (to `https://` and your `MONITOR_HOST`), `MONITOR_KEY_FILE` and `MONITOR_TRUSTED_PROXIES`. Add any other setting below under `environment:` of the `monitor` service.
-
-**The app itself** reads these. It does not know `MONITOR_HOST`, so with plain `docker run` you set `MONITOR_URL` yourself:
-
-| Variable | Meaning | Default |
-|---|---|---|
-| `MONITOR_URL` | Address people open, with `https://`. The app refuses other host names and builds its links from it, with any proxy. Plain `http://` works only for localhost | required |
+| `MONITOR_HOST` | Your domain name, such as `monitor.example.com`, with `:port` if it is not 443. People open the app at `https://` and this name; other names are refused. `localhost` uses `http://` | required |
 | `MONITOR_KEY` or `MONITOR_KEY_FILE` | 32-byte key in base64, or a file with it | required |
 | `MONITOR_LISTEN` | Address to listen on | `:8080` |
 | `MONITOR_DB` | Database file. Use a local disk, not a network share | `/data/monitor.db` |
@@ -160,7 +151,7 @@ Needs Go 1.27 and a C compiler.
 
 ```
 go vet ./... && go test -race ./...
-MONITOR_URL=http://localhost:8080 MONITOR_DB=./monitor.db MONITOR_KEY=$(openssl rand -base64 32) go run ./cmd/monitor
+MONITOR_HOST=localhost:8080 MONITOR_DB=./monitor.db MONITOR_KEY=$(openssl rand -base64 32) go run ./cmd/monitor
 ```
 
 This makes a new key each time, so delete `monitor.db*` before the next start, or keep the key.
