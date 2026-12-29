@@ -12,6 +12,7 @@ import (
 )
 
 type Config struct {
+	PublicDNS  bool
 	URL        *url.URL // address people open, from MONITOR_HOST
 	Listen, DB string
 	Key        []byte
@@ -58,6 +59,15 @@ func Load(getenv func(string) string) (Config, error) {
 	}
 	if c.AllowCIDRs, err = ranges(getenv, "MONITOR_ALLOW_CIDRS"); err != nil {
 		return c, err
+	}
+	switch getenv("MONITOR_DNS") {
+	case "", "auto":
+		c.PublicDNS = len(c.AllowCIDRs) == 0
+	case "public":
+		c.PublicDNS = true
+	case "system":
+	default:
+		return c, errors.New("MONITOR_DNS must be auto, public or system")
 	}
 	if c.Proxies, err = ranges(getenv, "MONITOR_TRUSTED_PROXIES"); err != nil {
 		return c, err

@@ -61,6 +61,10 @@ table { border-collapse: collapse; font-variant-numeric: tabular-nums; } th { te
 .tiles:has(.tile):not(:has(.tile:not([hidden])))::after { content: "No matches"; display: block; padding: 8px; color: var(--mute); }
 .tile[hidden] { display: none; } .tile b { font-weight: 400; font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; } .tile:hover { background: #eef3f7; } .tile:focus-visible { outline-offset: -2px; }
 .tile[aria-current] { background: var(--accent); color: #fff; } .tile[aria-current] .st { color: #fff; } .tile[aria-current]:focus-visible { outline-color: #fff; outline-offset: -3px; }
+.tile-status { display: flex; align-items: center; gap: 6px; }
+.availability { display: inline-block; min-width: 66px; padding: 1px 6px; border-radius: 12px; background: #dce0e3; color: #14171a; font: bold 11px/16px Tahoma, "Segoe UI", sans-serif; font-variant-numeric: tabular-nums; text-align: center; }
+.availability.up { background: #5dde92; }
+.availability.down, .availability.failing { background: #ff847b; }
 .beat { grid-column: 1 / -1; display: block; width: 100%; height: 14px; }
 .beat .ok { fill: #7fb591; } .beat .no { fill: var(--out); } .beat .off { fill: #cdd1ca; } .beat g:hover rect { fill: var(--ink); }
 .tile[aria-current] .ok { fill: #a9d6b7; } .tile[aria-current] .no { fill: #ff6a5c; } .tile[aria-current] .off { fill: #6f97ba; } .tile[aria-current] g:hover rect { fill: #fff; }

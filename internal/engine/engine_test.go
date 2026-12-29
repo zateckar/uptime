@@ -492,6 +492,35 @@ func TestRetention(t *testing.T) {
 	}
 }
 
+func TestAAAASuppressionUntilSave(t *testing.T) {
+	f := setup(t)
+	old := f.m
+	r := f.result(200)
+	r.SkipAAAA = "shop.example.com\n"
+	if err := f.Record(ctx, old, r); err != nil {
+		t.Fatal(err)
+	}
+	f.DB.Close()
+	f.attach(open(t, f.path))
+	m, err := f.Repo.ActiveOne(ctx, old.ID)
+	if err != nil || m.SkipAAAA != r.SkipAAAA {
+		t.Fatal("missing after reopen", m.SkipAAAA, err)
+	}
+	if err := f.Repo.Save(ctx, &m, nil); err != nil {
+		t.Fatal(err)
+	}
+	if m.SkipAAAA != "" {
+		t.Fatal("save retained state")
+	}
+	if err := f.Record(ctx, old, r); err != nil {
+		t.Fatal(err)
+	}
+	m, err = f.Repo.ActiveOne(ctx, old.ID)
+	if err != nil || m.SkipAAAA != "" {
+		t.Fatal("stale check undid save", m.SkipAAAA, err)
+	}
+}
+
 func TestStorageBudget(t *testing.T) {
 	if testing.Short() {
 		t.Skip()
@@ -500,7 +529,7 @@ func TestStorageBudget(t *testing.T) {
 	const n = 100
 	err := f.DB.Tx(ctx, func(tx *sql.Tx) error {
 		for i := 2; i <= n; i++ {
-			if _, err := tx.Exec("INSERT INTO monitors SELECT ?,workspace_id,name,url,method,every,timeout,expect,keyword,redirects,threshold,cert_days,domain,created,paused,deleted,first_check,NULL,revision FROM monitors WHERE id=1", i); err != nil {
+			if _, err := tx.Exec("INSERT INTO monitors SELECT ?,workspace_id,name,url,method,every,timeout,expect,keyword,redirects,threshold,cert_days,domain,created,paused,deleted,first_check,NULL,revision,skip_aaaa FROM monitors WHERE id=1", i); err != nil {
 				return err
 			}
 		}

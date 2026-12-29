@@ -81,12 +81,21 @@ With compose.yaml, only `MONITOR_HOST` is needed, in the file `.env`. compose.ya
 | `MONITOR_LISTEN` | Address to listen on | `:8080` |
 | `MONITOR_DB` | Database file. Use a local disk, not a network share | `/data/monitor.db` |
 | `MONITOR_ALLOW_CIDRS` | Internal ranges that may be monitored, such as `10.0.0.0/8,192.168.1.0/24` | none |
+| `MONITOR_DNS` | Resolver for HTTP checks. `auto` selects `public` unless `MONITOR_ALLOW_CIDRS` is set, in which case it selects `system` | `auto` |
 | `MONITOR_TRUSTED_PROXIES` | Addresses of your reverse proxy, such as `172.31.250.2/32`. The app believes `X-Forwarded-For` only from these | none |
 | `HTTPS_PROXY`, `NO_PROXY` | Proxy for alerts, sign-in and registration lookups. Checks always connect directly | none |
 
 Private, loopback and link-local addresses are blocked unless you allow them, because anyone who can add a monitor could otherwise reach your internal network. Cloud metadata addresses stay blocked in any case.
 
 To trust a private certificate authority, mount its certificates and set `SSL_CERT_DIR=/etc/ssl/certs:/your/folder`.
+
+### DNS for HTTP checks
+
+In public mode the monitor queries `1.1.1.1`, then `8.8.8.8` if needed, then the system resolver. Each public attempt has up to 400 ms. A server that times out without an address is skipped for five minutes. Single-label names and names under `.localhost`, `.local`, `.internal`, `.home.arpa`, `.lan` and `.corp` always use system DNS. Set `MONITOR_DNS=system` in Compose's `.env` for split DNS, confidential names or networks that block external DNS. Public mode can disclose other monitored and redirect hostnames to public resolvers.
+
+Checks request IPv4 and IPv6 in parallel. After an IPv4 answer, the check waits up to 200 ms more for IPv6. If AAAA is absent or times out, later checks of that hostname on this monitor request only IPv4. This persists across restarts. Save the monitor to retry IPv6, including after a site moves to IPv6 only. Addresses themselves are looked up on every check.
+
+The separate DNS validity panel uses system DNS for its full record inventory, including AAAA. Its daily and manual refreshes do not contribute to response times.
 
 ### Single sign-on (OpenID Connect)
 

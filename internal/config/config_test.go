@@ -34,6 +34,7 @@ func TestLoadRejects(t *testing.T) {
 		"no key":    {env("MONITOR_HOST", "m.example.com"), "MONITOR_KEY"},
 		"both keys": {env("MONITOR_HOST", "m.example.com", "MONITOR_KEY", key, "MONITOR_KEY_FILE", file), "MONITOR_KEY"},
 		"short key": {env("MONITOR_HOST", "m.example.com", "MONITOR_KEY", base64.StdEncoding.EncodeToString(make([]byte, 31))), "MONITOR_KEY"},
+		"bad dns":   {env("MONITOR_HOST", "m.example.com", "MONITOR_KEY", key, "MONITOR_DNS", "unknown"), "MONITOR_DNS"},
 		"bad cidr":  {env("MONITOR_HOST", "m.example.com", "MONITOR_KEY", key, "MONITOR_ALLOW_CIDRS", "10.0.0.0"), "MONITOR_ALLOW_CIDRS"},
 		"bad proxy": {env("MONITOR_HOST", "m.example.com", "MONITOR_KEY", key, "MONITOR_TRUSTED_PROXIES", "proxy"), "MONITOR_TRUSTED_PROXIES"},
 		"http oidc": {env("MONITOR_HOST", "m.example.com", "MONITOR_KEY", key, "MONITOR_OIDC_ISSUER", "http://idp.example.com"), "MONITOR_OIDC_ISSUER"},
@@ -54,6 +55,20 @@ func TestLoad(t *testing.T) {
 	}
 	if !c.Local() || c.Listen != ":8080" || c.DB != "/data/monitor.db" || len(c.AllowCIDRs) != 2 || c.OIDC.Domains[0] != "example.com" {
 		t.Errorf("unexpected config: %+v", c)
+	}
+}
+
+func TestResolverMode(t *testing.T) {
+	for _, tc := range []struct {
+		mode, cidrs string
+		public      bool
+	}{
+		{"", "", true}, {"auto", "10.0.0.0/8", false}, {"public", "10.0.0.0/8", true}, {"system", "", false},
+	} {
+		c, err := Load(env("MONITOR_KEY", key, "MONITOR_HOST", "m.example.com", "MONITOR_DNS", tc.mode, "MONITOR_ALLOW_CIDRS", tc.cidrs))
+		if err != nil || c.PublicDNS != tc.public {
+			t.Errorf("%v: public=%v err=%v", tc, c.PublicDNS, err)
+		}
 	}
 }
 

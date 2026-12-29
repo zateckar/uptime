@@ -183,6 +183,52 @@ func group(cs []check.Check, step int64) map[int64][]check.Check {
 	return m
 }
 
+// DayCoverage batches the same 24-hour periods as Buckets, without
+// calculating latency percentiles. Only the check timestamps are needed.
+func (t *Trends) DayCoverage(ctx context.Context, ids []int64, now int64) (map[int64][]Bucket, error) {
+	out := make(map[int64][]Bucket, len(ids))
+	if len(ids) == 0 {
+		return out, nil
+	}
+	r := Ranges[0]
+	first := (now - r.Span) / r.Step * r.Step
+	keys, _ := json.Marshal(ids)
+	rows, err := t.DB.R.QueryContext(ctx, `SELECT monitor_id,hour,checks,coalesce(first_check,created)
+		FROM recent JOIN monitors ON monitors.id=recent.monitor_id
+		WHERE monitor_id IN (SELECT value FROM json_each(?)) AND hour BETWEEN ? AND ?`, string(keys), first/3600, now/3600)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var id, h, since int64
+		var raw sql.RawBytes
+		if err := rows.Scan(&id, &h, &raw, &since); err != nil {
+			return nil, err
+		}
+		bs := out[id]
+		if bs == nil {
+			bs = make([]Bucket, (now-first)/r.Step+1)
+			for i := range bs {
+				start := first + int64(i)*r.Step
+				bs[i] = Bucket{Start: start, End: start + r.Step}
+			}
+			out[id] = bs
+		}
+		for _, c := range check.Decode(h, raw) {
+			if c.At < first || c.At >= bs[len(bs)-1].End {
+				continue
+			}
+			b := &bs[(c.At-first)/r.Step]
+			b.N++
+			if since > b.Start && since < b.End {
+				b.Start = since
+			}
+		}
+	}
+	return out, rows.Err()
+}
+
 // Buckets returns every period of a range, including empty ones.
 func (t *Trends) Buckets(ctx context.Context, monitor int64, r Range, now int64) ([]Bucket, error) {
 	first := (now - r.Span) / r.Step * r.Step

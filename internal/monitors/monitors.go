@@ -29,6 +29,7 @@ var ErrReenterBody = errors.New("The address now points to another site. Enter t
 type Header struct{ Name, Value string }
 
 type Monitor struct {
+	SkipAAAA                                       string // newline-delimited hostnames learned by this revision
 	ID, Workspace, Revision                        int64
 	Name, URL, Method, Expect, Keyword, Domain     string
 	Every, Timeout, Redirects, Threshold, CertDays int
@@ -229,6 +230,7 @@ func headerRow(id int64, name string) string { return fmt.Sprintf("%d/%s", id, s
 // If the settings now check something else, an ongoing outage ends.
 func (r *Repo) Save(ctx context.Context, dst *Monitor, keep []string) error {
 	m := *dst
+	m.SkipAAAA = ""
 	m.Headers = slices.Clone(dst.Headers)
 	err := r.DB.Tx(ctx, func(tx *sql.Tx) error {
 		var old Monitor
@@ -254,7 +256,7 @@ func (r *Repo) Save(ctx context.Context, dst *Monitor, keep []string) error {
 			}
 			m.Paused = old.Paused
 			m.Revision = old.Revision + 1
-			if _, err := tx.Exec(`UPDATE monitors SET revision=revision+1,name=?,url=?,method=?,every=?,timeout=?,expect=?,keyword=?,redirects=?,threshold=?,cert_days=?,
+			if _, err := tx.Exec(`UPDATE monitors SET revision=revision+1,skip_aaaa='',name=?,url=?,method=?,every=?,timeout=?,expect=?,keyword=?,redirects=?,threshold=?,cert_days=?,
 				domain=CASE WHEN ? THEN domain END WHERE id=?`, m.Name, m.URL, m.Method, m.Every, m.Timeout, m.Expect, m.Keyword,
 				m.Redirects, m.Threshold, m.CertDays, old.Host() == m.Host(), m.ID); err != nil {
 				return err
@@ -340,11 +342,11 @@ func (r *Repo) load(ctx context.Context, tx *sql.Tx, id, workspace int64, secret
 	var m Monitor
 	var sealed []byte
 	err := tx.QueryRowContext(ctx, `SELECT id,workspace_id,name,url,method,every,timeout,expect,keyword,redirects,threshold,cert_days,
-        coalesce(domain,''),paused IS NOT NULL,revision,request_body IS NOT NULL,CASE WHEN ?1 THEN request_body END
+        coalesce(domain,''),paused IS NOT NULL,revision,skip_aaaa,request_body IS NOT NULL,CASE WHEN ?1 THEN request_body END
         FROM monitors WHERE id=?2 AND deleted IS NULL AND
         (CASE WHEN ?3 THEN paused IS NULL ELSE workspace_id=?4 END)`, secrets, id, active, workspace).Scan(
 		&m.ID, &m.Workspace, &m.Name, &m.URL, &m.Method, &m.Every, &m.Timeout, &m.Expect, &m.Keyword, &m.Redirects,
-		&m.Threshold, &m.CertDays, &m.Domain, &m.Paused, &m.Revision, &m.HasBody, &sealed)
+		&m.Threshold, &m.CertDays, &m.Domain, &m.Paused, &m.Revision, &m.SkipAAAA, &m.HasBody, &sealed)
 	if errors.Is(err, sql.ErrNoRows) {
 		return Monitor{}, ErrNotFound
 	}
@@ -484,7 +486,7 @@ func (r *Repo) ActiveOne(ctx context.Context, id int64) (Monitor, error) {
 func (r *Repo) Delete(ctx context.Context, workspace, id int64) error {
 	return r.DB.Tx(ctx, func(tx *sql.Tx) error {
 		now := r.now()
-		res, err := tx.Exec("UPDATE monitors SET deleted=?,url='',keyword='',domain=NULL,request_body=NULL WHERE id=? AND workspace_id=? AND deleted IS NULL", now, id, workspace)
+		res, err := tx.Exec("UPDATE monitors SET deleted=?,skip_aaaa='',url='',keyword='',domain=NULL,request_body=NULL WHERE id=? AND workspace_id=? AND deleted IS NULL", now, id, workspace)
 		if err != nil {
 			return err
 		}

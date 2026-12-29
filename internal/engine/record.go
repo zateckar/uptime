@@ -88,6 +88,11 @@ func (e *Engine) Record(ctx context.Context, m monitors.Monitor, r probe.Result)
             AND deleted IS NULL AND paused IS NULL)`, m.ID, m.Workspace, m.Revision).Scan(&current); err != nil || !current {
 			return err
 		}
+		if r.SkipAAAA != "" && r.SkipAAAA != m.SkipAAAA {
+			if _, err := tx.ExecContext(ctx, "UPDATE monitors SET skip_aaaa=? WHERE id=?", r.SkipAAAA, m.ID); err != nil {
+				return err
+			}
+		}
 		a, err := e.outage(ctx, tx, m, r.Check)
 		if err != nil {
 			return err
@@ -195,14 +200,18 @@ func (e *Engine) outages(ctx context.Context, where string, args ...any) (out []
 	return out, rows.Err()
 }
 
-// OpenOutages returns ongoing outages of a workspace by monitor.
-func (e *Engine) OpenOutages(ctx context.Context, workspace int64) (map[int64]*Outage, error) {
-	l, err := e.outages(ctx, "ended IS NULL AND monitor_id IN (SELECT id FROM monitors WHERE workspace_id=?)", workspace)
-	m := map[int64]*Outage{}
-	for i := range l {
-		m[l[i].Monitor] = &l[i]
+// WorkspaceOutages groups the current state and recent history for the sidebar.
+func (e *Engine) WorkspaceOutages(ctx context.Context, workspace, from int64) (map[int64]*Outage, map[int64][]Outage, error) {
+	l, err := e.outages(ctx, "(ended IS NULL OR ended>?) AND monitor_id IN (SELECT id FROM monitors WHERE workspace_id=? AND deleted IS NULL)", from, workspace)
+	open := map[int64]*Outage{}
+	history := map[int64][]Outage{}
+	for i, o := range l {
+		if o.Ended == 0 {
+			open[o.Monitor] = &l[i]
+		}
+		history[o.Monitor] = append(history[o.Monitor], o)
 	}
-	return m, err
+	return open, history, err
 }
 
 // OutagesSince returns a monitor's outages that touch the time after from, oldest first.

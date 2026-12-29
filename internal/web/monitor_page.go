@@ -19,15 +19,17 @@ import (
 )
 
 type tile struct {
-	ID        int64
-	Name, URL string
-	Link      string
-	State     St
-	checks    []check.Check
-	Paused    bool
-	loc       *time.Location
-	Current   bool
-	order     int
+	Availability string
+	Health       string
+	ID           int64
+	Name, URL    string
+	Link         string
+	State        St
+	checks       []check.Check
+	Paused       bool
+	loc          *time.Location
+	Current      bool
+	order        int
 }
 
 func (t tile) Beat() template.HTML {
@@ -140,7 +142,9 @@ func (s *Server) monitorPage(w http.ResponseWriter, r *http.Request, u ctxUser) 
 	if err != nil {
 		return err
 	}
-	open, err := s.Engine.OpenOutages(ctx, ws)
+	day := engine.Ranges[0]
+	start := now - day.Span
+	open, history, err := s.Engine.WorkspaceOutages(ctx, ws, start)
 	if err != nil {
 		return err
 	}
@@ -179,10 +183,31 @@ func (s *Server) monitorPage(w http.ResponseWriter, r *http.Request, u ctxUser) 
 	if err != nil {
 		return err
 	}
+	// With no outages, any measured time is 100%. Read full coverage
+	// only for outages and the first check at the current second.
+	var need []int64
+	for _, m := range list {
+		cs := recent[m.ID]
+		if len(history[m.ID]) > 0 || len(cs) == 1 && cs[0].At == now {
+			need = append(need, m.ID)
+		}
+	}
+	coverage, err := s.Engine.Trends.DayCoverage(ctx, need, now)
+	if err != nil {
+		return err
+	}
 	for _, m := range list {
 		cs := recent[m.ID]
 		st := engine.StateOf(m.Paused, open[m.ID], len(cs) > 0)
 		t := tile{ID: m.ID, Name: m.Name, URL: m.URL, Link: link(m.ID, rg.Name), State: stateView(st), checks: cs, Paused: m.Paused, loc: u.Location(), order: int(st) * 2}
+		t.Health = t.State.Class
+		t.Availability = "–"
+		if bs, ok := coverage[m.ID]; ok {
+			engine.MarkGaps(bs, m.Every, now)
+			t.Availability = summarize(bs, history[m.ID], start, now).badge()
+		} else if len(cs) > 0 && cs[len(cs)-1].At >= start/day.Step*day.Step {
+			t.Availability = "100%"
+		}
 		if _, soon := expiring[m.ID]; soon && st == engine.Up {
 			t.State, t.order = warn("Certificate"), int(engine.Up)*2-1
 		}

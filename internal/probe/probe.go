@@ -15,6 +15,7 @@ import (
 	"net/url"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"monitor/internal/check"
@@ -32,15 +33,19 @@ type Cert struct {
 }
 
 type Result struct {
+	SkipAAAA string
 	check.Check
 	Cert *Cert // of the monitored address itself, nil if none was seen
 }
 
 type Prober struct {
-	Policy Policy
-	Lookup func(context.Context, string) ([]netip.Addr, error)               // system resolver when nil
-	Dial   func(ctx context.Context, network, addr string) (net.Conn, error) // plain dialer when nil
-	Roots  *x509.CertPool                                                    // system roots when nil
+	PublicDNS bool
+	retryDNS  [2]atomic.Int64
+	dnsDial   func(context.Context, string, string) (net.Conn, error)
+	Policy    Policy
+	Lookup    func(context.Context, string) ([]netip.Addr, error)               // optional lookup override
+	Dial      func(ctx context.Context, network, addr string) (net.Conn, error) // plain dialer when nil
+	Roots     *x509.CertPool                                                    // system roots when nil
 }
 
 // failure carries the code of the phase that failed.
@@ -53,7 +58,7 @@ func (p *Prober) Do(ctx context.Context, m monitors.Monitor) Result {
 	start := time.Now()
 	ctx, cancel := context.WithTimeout(ctx, time.Duration(m.Timeout)*time.Second)
 	defer cancel()
-	res := Result{Check: check.Check{At: start.Unix()}}
+	res := Result{SkipAAAA: m.SkipAAAA, Check: check.Check{At: start.Unix()}}
 	code, err := p.follow(ctx, m, &res)
 	if err != nil {
 		var f failure
@@ -82,7 +87,7 @@ func (p *Prober) follow(ctx context.Context, m monitors.Monitor, res *Result) (u
 	for hop := 0; ; hop++ {
 		start := time.Now()
 		res.Phases = [check.Phases]uint16{check.Redirects: check.Ms(before)}
-		resp, body, cert, err := p.hop(ctx, u, method, headers, payload, &res.Phases)
+		resp, body, cert, err := p.hop(ctx, u, method, headers, payload, res)
 		if hop == 0 {
 			res.Cert = cert
 		}
@@ -146,9 +151,10 @@ func location(r *http.Response) string {
 
 // hop makes one request. When the response headers arrived, resp is set even
 // if reading the body failed.
-func (p *Prober) hop(ctx context.Context, u *url.URL, method string, headers []monitors.Header, payload string, ph *[check.Phases]uint16) (*http.Response, []byte, *Cert, error) {
+func (p *Prober) hop(ctx context.Context, u *url.URL, method string, headers []monitors.Header, payload string, result *Result) (*http.Response, []byte, *Cert, error) {
 	t := time.Now()
-	addrs, err := p.resolve(ctx, u.Hostname())
+	ph := &result.Phases
+	addrs, err := p.resolve(ctx, u.Hostname(), result)
 	ph[check.DNS] = check.Ms(time.Since(t))
 	if err != nil {
 		return nil, nil, nil, err
@@ -225,17 +231,18 @@ func (p *Prober) hop(ctx context.Context, u *url.URL, method string, headers []m
 	return resp, body, cert, err
 }
 
-func (p *Prober) resolve(ctx context.Context, host string) ([]netip.Addr, error) {
+func (p *Prober) resolve(ctx context.Context, host string, result *Result) ([]netip.Addr, error) {
 	var addrs []netip.Addr
-	if a, err := netip.ParseAddr(host); err == nil {
+	if a, parseErr := netip.ParseAddr(host); parseErr == nil {
 		addrs = []netip.Addr{a}
 	} else {
-		lookup := p.Lookup
-		if lookup == nil {
-			r := &net.Resolver{PreferGo: true}
-			lookup = func(ctx context.Context, h string) ([]netip.Addr, error) { return r.LookupNetIP(ctx, "ip", h) }
+		var err error
+		if p.Lookup != nil {
+			addrs, err = p.Lookup(ctx, host)
+		} else {
+			addrs = p.lookup(ctx, host, result)
 		}
-		if addrs, err = lookup(ctx, host); err != nil || len(addrs) == 0 {
+		if err != nil || len(addrs) == 0 {
 			return nil, failure(check.CodeDNS)
 		}
 	}

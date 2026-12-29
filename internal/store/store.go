@@ -22,7 +22,7 @@ var schema string
 //go:embed v2.sql
 var v2 string
 
-const version = 5
+const version = 6
 
 var ErrWrongKey = errors.New("the encryption key does not match this database. Use the key it was created with")
 
@@ -111,6 +111,11 @@ func (d *DB) init(box *secret.Box) error {
 		if v < 5 {
 			if _, err := tx.Exec("ALTER TABLE monitors ADD COLUMN revision INTEGER NOT NULL DEFAULT 1; PRAGMA user_version=5"); err != nil {
 				return fmt.Errorf("upgrade to schema 5: %w", err)
+			}
+		}
+		if v < 6 {
+			if _, err := tx.Exec("ALTER TABLE monitors ADD COLUMN skip_aaaa TEXT NOT NULL DEFAULT ''; PRAGMA user_version=6"); err != nil {
+				return fmt.Errorf("upgrade to schema 6: %w", err)
 			}
 		}
 		return nil

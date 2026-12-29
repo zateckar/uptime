@@ -222,7 +222,7 @@ func newApp(cfg config.Config) (*app, error) {
 	}
 	a := &app{cfg: cfg, lock: lock, db: db, auth: &auth.Auth{DB: db, Box: box}}
 	repo, channels := &monitors.Repo{DB: db, Box: box}, &alert.Channels{DB: db, Box: box}
-	prober := &probe.Prober{Policy: probe.Policy{Allow: cfg.AllowCIDRs}}
+	prober := &probe.Prober{PublicDNS: cfg.PublicDNS, Policy: probe.Policy{Allow: cfg.AllowCIDRs}}
 	a.outbox = &alert.Outbox{Channels: channels, BaseURL: cfg.URL.String()}
 	a.engine = &engine.Engine{DB: db, Repo: repo, Trends: &engine.Trends{DB: db}, Probe: prober.Do, Wake: a.outbox.Wake}
 	a.enrich = &enrich.Enricher{DB: db, Client: enrich.SafeClient()}

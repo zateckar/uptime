@@ -90,10 +90,11 @@ func heartbeat(cs []check.Check, paused bool, tz *time.Location) template.HTML {
 
 // Summary describes a range in a few numbers.
 type Summary struct {
-	Availability string
-	Downtime     int64 // seconds
-	Outages      int
-	HighestP95   int // -1 when no check passed
+	Availability   string
+	watchedSeconds int64
+	Downtime       int64 // seconds
+	Outages        int
+	HighestP95     int // -1 when no check passed
 }
 
 // watched returns the parts of from..to outside gaps. In a gap nobody knows
@@ -149,6 +150,7 @@ func summarize(bs []engine.Bucket, outs []engine.Outage, from, to int64) Summary
 	if first < 0 || total <= 0 {
 		return s
 	}
+	s.watchedSeconds = total
 	switch v := 100 * (1 - float64(s.Downtime)/float64(total)); {
 	case s.Downtime == 0:
 		s.Availability = "100%"
@@ -156,6 +158,15 @@ func summarize(bs []engine.Bucket, outs []engine.Outage, from, to int64) Summary
 		s.Availability = strconv.FormatFloat(min(max(v, 0), 99.999), 'f', 3, 64) + "%"
 	}
 	return s
+}
+
+// Round from the measured durations and reserve 100% for zero downtime.
+func (s Summary) badge() string {
+	if s.watchedSeconds == 0 || s.Downtime == 0 {
+		return s.Availability
+	}
+	hundredths := ((s.watchedSeconds-s.Downtime)*10000 + s.watchedSeconds/2) / s.watchedSeconds
+	return strconv.FormatFloat(float64(min(max(hundredths, 0), 9999))/100, 'f', -1, 64) + "%"
 }
 
 // hasRedirects reports whether the sixth layer is needed.

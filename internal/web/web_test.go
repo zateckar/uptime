@@ -563,6 +563,50 @@ func TestMonitorPage(t *testing.T) {
 	has(t, c.get(w.Header().Get("Location")), 200, "This monitor is paused")
 }
 
+func TestBadgePrecision(t *testing.T) {
+	for down, want := range map[int64]string{1: "99.99%", 60: "99.93%", 432: "99.5%", 28800: "66.67%", 86400: "0%"} {
+		if got := (Summary{watchedSeconds: 86400, Downtime: down}).badge(); got != want {
+			t.Errorf("%d seconds down: got %s, want %s", down, got, want)
+		}
+	}
+}
+
+func TestAvailabilityBadge(t *testing.T) {
+	a := newApp(t)
+	c := a.user("ada", false)
+	ws := a.workspace("A", c)
+	m := a.monitor(ws, "Shop", "https://shop.example.com/")
+	base := fmt.Sprintf("/w/%d/monitors/%d", ws, m.ID)
+	badge := func(state, value string) string {
+		return fmt.Sprintf(`class="availability %s" title="%s · %s availability over the last 24 hours"`, strings.ToLower(state), state, value)
+	}
+	has(t, c.get(base), 200, `class="availability wait" title="Waiting · – availability over the last 24 hours"`)
+	a.record(m, 200)
+	has(t, c.get(base), 200, badge("Up", "100%"))
+	a.record(m, check.Failed|503)
+	has(t, c.get(base), 200, badge("Failing", "50%"), "<dd>50.000%</dd>")
+	a.record(m, check.Failed|503)
+	a.record(m, check.Failed|503)
+	has(t, c.get(base), 200, badge("Down", "25%"), "24-hour availability </span>25%</span>", "<dd>25.000%</dd>")
+	a.record(m, 200)
+	has(t, c.get(base+"?r=7d"), 200, badge("Up", "40%"))
+	a.now += 5400
+	a.record(m, 200)
+	w := c.get(base)
+	match := regexp.MustCompile(`<dt>Availability</dt><dd>([^<]+)</dd>`).FindStringSubmatch(w.Body.String())
+	if len(match) != 2 || match[1] == "100%" {
+		t.Fatal("missing downtime after gap")
+	}
+	has(t, w, 200, badge("Up", "85.71%"))
+	if err := a.Engine.Pause(ctx, ws, m.ID, true); err != nil {
+		t.Fatal(err)
+	}
+	has(t, c.get(base), 200, badge("Paused", "85.71%"))
+	a.now += 2 * 86400
+	c.post("/login", "login", "ada", "password", pw)
+	has(t, c.get(base+"?r=7d"), 200, badge("Paused", "–"))
+}
+
 func TestHeartbeat(t *testing.T) {
 	cs := []check.Check{{At: t0, Code: 200}, {At: t0 + 60, Code: check.Failed | check.CodeTimeout}}
 	s := string(heartbeat(cs, false, time.UTC))
