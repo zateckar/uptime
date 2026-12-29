@@ -77,12 +77,12 @@ func (p *Prober) follow(ctx context.Context, m monitors.Monitor, res *Result) (u
 	if err != nil {
 		return 0, err
 	}
-	method, headers := m.Method, m.Headers
+	method, headers, payload := m.Method, m.Headers, m.Body
 	var before time.Duration
 	for hop := 0; ; hop++ {
 		start := time.Now()
 		res.Phases = [check.Phases]uint16{check.Redirects: check.Ms(before)}
-		resp, body, cert, err := p.hop(ctx, u, method, headers, &res.Phases)
+		resp, body, cert, err := p.hop(ctx, u, method, headers, payload, &res.Phases)
 		if hop == 0 {
 			res.Cert = cert
 		}
@@ -106,15 +106,30 @@ func (p *Prober) follow(ctx context.Context, m monitors.Monitor, res *Result) (u
 			return status, nil
 		}
 		to, err := u.Parse(next)
-		if err != nil || hop >= m.Redirects || to.Hostname() == "" || to.User != nil ||
+		if err != nil || hop >= m.Redirects || to.Hostname() == "" || to.User != nil || !monitors.ValidPort(to.Port()) ||
 			(to.Scheme != "https" && (to.Scheme != "http" || u.Scheme == "https")) {
 			return 0, failure(check.CodeRedirect)
 		}
-		if monitors.Origin(to) != monitors.Origin(u) {
-			headers = nil // never send custom headers to another site, even if it redirects back
-		}
 		if s := resp.StatusCode; (s == 301 || s == 302 || s == 303) && method != "HEAD" {
 			method = "GET"
+			if payload != "" {
+				payload = ""
+				// Don't mutate the settings shared by subsequent checks.
+				var kept []monitors.Header
+				for _, h := range headers {
+					if !strings.HasPrefix(strings.ToLower(h.Name), "content-") {
+						kept = append(kept, h)
+					}
+				}
+				headers = kept
+			}
+		}
+		if monitors.Origin(to) != monitors.Origin(u) {
+			// A 307/308 requires replaying the body. Never send it to another site.
+			if payload != "" {
+				return 0, failure(check.CodeRedirect)
+			}
+			headers = nil
 		}
 		before += time.Since(start)
 		u = to
@@ -131,7 +146,7 @@ func location(r *http.Response) string {
 
 // hop makes one request. When the response headers arrived, resp is set even
 // if reading the body failed.
-func (p *Prober) hop(ctx context.Context, u *url.URL, method string, headers []monitors.Header, ph *[check.Phases]uint16) (*http.Response, []byte, *Cert, error) {
+func (p *Prober) hop(ctx context.Context, u *url.URL, method string, headers []monitors.Header, payload string, ph *[check.Phases]uint16) (*http.Response, []byte, *Cert, error) {
 	t := time.Now()
 	addrs, err := p.resolve(ctx, u.Hostname())
 	ph[check.DNS] = check.Ms(time.Since(t))
@@ -182,7 +197,11 @@ func (p *Prober) hop(ctx context.Context, u *url.URL, method string, headers []m
 		WroteRequest:         func(httptrace.WroteRequestInfo) { mu.Lock(); sent = time.Now(); mu.Unlock() },
 		GotFirstResponseByte: func() { mu.Lock(); first = time.Now(); mu.Unlock() },
 	}
-	req, err := http.NewRequestWithContext(httptrace.WithClientTrace(ctx, trace), method, u.String(), nil)
+	var reader io.Reader
+	if payload != "" {
+		reader = strings.NewReader(payload)
+	}
+	req, err := http.NewRequestWithContext(httptrace.WithClientTrace(ctx, trace), method, u.String(), reader)
 	if err != nil {
 		return nil, nil, cert, err
 	}

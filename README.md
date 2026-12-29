@@ -21,7 +21,7 @@ Port 80 is optional. If it is open, Caddy redirects `http://` visitors to HTTPS 
    echo MONITOR_HOST=monitor.example.com > .env
    ```
 
-2. Create a key. It encrypts header values, channel tokens and password hashes. Keep a copy outside this server.
+2. Create a key. It encrypts header values, request bodies, channel tokens and password hashes. Keep a copy outside this server.
 
    ```
    (umask 077 && openssl rand -base64 32 > monitor_key) && sudo chown 65532 monitor_key
@@ -68,7 +68,7 @@ In PowerShell, make the key as shown above, then:
 docker run --rm -p 127.0.0.1:8080:8080 -v uptime:/data -v "${PWD}\monitor_key:/key:ro" -e MONITOR_KEY_FILE=/key -e MONITOR_HOST=localhost:8080 ghcr.io/zateckar/uptime
 ```
 
-> If you lose the key, the app does not start, and stored header values, channel tokens and passwords cannot be recovered.
+> If you lose the key, the app does not start, and stored header values, request bodies, channel tokens and passwords cannot be recovered.
 
 ## Settings
 
@@ -173,6 +173,26 @@ Recent checks: 25 hours, 16 bytes each. Trends: 7, 30 and 90 days. Failures too 
 
 Alerts are delivered at least once: if the app is killed just after Slack or Telegram accepted a message, that message may be sent twice.
 
+## Sending a request body
+
+In **Add monitor** or **Edit monitor**, choose POST, PUT, PATCH, DELETE or OPTIONS and expand **Request body**. Enter up to 16 KiB of UTF-8 text. For JSON, add a `Content-Type` header with the value `application/json` under **Request headers**. Use an endpoint that is safe to call repeatedly. Both scheduled checks and **Check now** send the body.
+
+The body is encrypted and hidden after saving. Leave the field blank to keep it, enter a replacement, or select **Remove stored body**. If the scheme, host or port changes, enter the body again or remove it.
+
+## Reading the response time graph
+
+The 24-hour, 7-day, 30-day and 90-day views group checks into 15 minutes, 2 hours, 6 hours and 24 hours respectively. The blue line shows the 95th percentile of successful checks in each group. The colours show the phases of that response. Hover over the graph for the group's time range, check count and timings.
+
+The graph starts at the monitor's first check. A dot marks a result too brief to draw at that scale. A complete daily group can still be wider than a six-hour group on the 30-day graph.
+
+## How often are monitor details updated?
+
+Every HTTPS check examines the certificate. Every HTTP or HTTPS check resolves the host. **Check now** runs another check.
+
+The **Domain** and **DNS** sections update every 24 hours. Failed DNS lookups retry after five minutes. Registration lookups use longer delays after failures. When a lookup fails, the section marks any retained details **Stale**. Expand a section to see the last successful check.
+
+Editors and owners can use **Refresh Domain** or **Refresh DNS** on active monitors. Each button has a five-minute cooldown. Monitors in the same workspace share the domain cooldown once the registered domain is known.
+
 Not every registry publishes registration details (RDAP). Domains under `.de`, `.io` and `.eu`, for example, show "Registry does not publish RDAP".
 
 ## Develop
@@ -180,10 +200,11 @@ Not every registry publishes registration details (RDAP). Domains under `.de`, `
 Needs Go 1.27 and a C compiler.
 
 ```
+export GOFLAGS="-mod=vendor -tags=$(cat build.tags)"
 go vet ./... && go test -race ./...
 MONITOR_HOST=localhost:8080 MONITOR_DB=./monitor.db MONITOR_KEY=$(openssl rand -base64 32) go run ./cmd/monitor
 ```
 
 This makes a new key each time, so delete `monitor.db*` before the next start, or keep the key.
 
-The design is described in [docs/architecture.md](docs/architecture.md).
+See the [architecture](docs/architecture.md) and [performance measurements, fuzzing and PGO evaluation](docs/performance.md).

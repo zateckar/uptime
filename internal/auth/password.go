@@ -11,6 +11,7 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"path"
 	"strconv"
 	"strings"
 	"sync"
@@ -55,9 +56,19 @@ type User struct {
 	Admin, HasPasswd bool
 }
 
+// Cache only successfully resolved zone names. Locations are immutable.
+var locations sync.Map
+
 // Location returns the user's time zone.
 func (u User) Location() *time.Location {
+	if v, ok := locations.Load(u.TZ); ok {
+		return v.(*time.Location)
+	}
 	if l, err := time.LoadLocation(u.TZ); err == nil {
+		// Avoid retaining arbitrarily many spellings like Europe///Prague.
+		if path.Clean(u.TZ) == u.TZ && !strings.Contains(u.TZ, "\\") {
+			locations.Store(u.TZ, l)
+		}
 		return l
 	}
 	return time.UTC

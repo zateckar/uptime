@@ -1,77 +1,80 @@
-// Optional: live refresh, dialogs and arrow keys. Pages work without it.
-(() => {
-  const d = document, one = (s, r = d) => r.querySelector(s), all = (s, r = d) => [...r.querySelectorAll(s)];
-  const parse = async r => new DOMParser().parseFromString(await r.text(), 'text/html');
-  const signedOut = r => r.redirected && new URL(r.url).pathname === '/login';
-  d.documentElement.classList.add('js');
-  one('#ws')?.addEventListener('change', e => e.target.form.submit());
-
-  const dlg = d.createElement('dialog');
-  d.body.append(dlg);
-  const show = doc => {
-    const w = one('.win', doc);
-    if (!w) return false;
-    dlg.replaceChildren(d.adoptNode(w));
-    dlg.setAttribute('aria-label', one('h1', w).textContent);
-    if (!dlg.open) dlg.showModal();
-    (one('[aria-invalid]', dlg) || one('input:not([type=hidden])', dlg))?.focus();
-    return true;
-  };
-  d.addEventListener('click', async e => {
-    const a = e.target.closest('a[data-dialog], a[data-close]');
-    if (!a || e.ctrlKey || e.metaKey || e.shiftKey) return;
-    if (a.matches('[data-close]')) {
-      if (dlg.open) { e.preventDefault(); dlg.close(); }
-      return;
-    }
-    e.preventDefault();
-    try {
-      const r = await fetch(a.href);
-      if (signedOut(r) || !show(await parse(r))) location = a.href;
-    } catch { location = a.href; }
-  });
-  dlg.addEventListener('submit', async e => {
-    e.preventDefault();
-    const f = e.target, b = e.submitter || one('button', f);
-    b.disabled = true;
-    try {
-      const r = await fetch(f.action, { method: 'POST', body: new URLSearchParams(new FormData(f)) });
-      if (r.redirected) location = r.url;
-      else if (!show(await parse(r))) throw 0;
-    } catch {
-      b.disabled = false;
-      b.textContent = 'Try again';
-    }
-  });
-
-  const focusable = 'a, button, summary';
-  const refresh = async () => {
-    if (d.hidden || dlg.open || !one('[data-live]:not(.foot)')) return;
-    try {
-      const r = await fetch(location.href);
-      if (signedOut(r)) return location.reload();
-      if (!r.ok) throw 0;
-      const doc = await parse(r);
-      if (dlg.open) return;
-      for (const now of all('[data-live]')) {
-        const next = one(`[data-live="${now.dataset.live}"]`, doc);
-        if (!next) continue;
-        all('details[open]', now).forEach(x => one(`[data-d="${x.dataset.d}"]`, next)?.setAttribute('open', ''));
-        if (next.innerHTML === now.innerHTML) continue;
-        const i = all(focusable, now).indexOf(d.activeElement);
-        now.replaceChildren(...next.childNodes);
-        if (i >= 0) all(focusable, now)[i]?.focus({ preventScroll: true });
-      }
-    } catch {
-      const u = one('#upd');
-      u.textContent = u.textContent.replace('Updated', 'Not updated since');
-    }
-  };
-  setInterval(refresh, 15000);
-  d.addEventListener('visibilitychange', refresh);
-
-  one('.tiles')?.addEventListener('keydown', e => {
-    const step = { ArrowDown: 1, ArrowUp: -1 }[e.key], t = all('.tile'), i = t.indexOf(d.activeElement);
-    if (step && i >= 0) { e.preventDefault(); t[i + step]?.focus(); }
-  });
-})();
+(()=>{
+const d=document,$=(s,r=d)=>r.querySelector(s),all=(s,r=d)=>[...r.querySelectorAll(s)]
+const box=d.body.appendChild(d.createElement('dialog')),cur=()=>$('.tile[aria-current]')
+d.documentElement.className='js'
+$('#ws')?.addEventListener('change',e=>e.target.form.submit())
+const parse=async r=>new DOMParser().parseFromString(await r.text(),'text/html')
+async function show(r){
+ if(r.redirected||r.status===204)return location=r.headers.get('Location')||r.url
+ const w=$('.win',await parse(r))
+ if(!w)throw 0
+ box.replaceChildren(w)
+ box.ariaLabel=$('h1',w).textContent
+ box.showModal();
+ ($('[aria-invalid]',w)||$('input:not([type=hidden])',w))?.focus()
+}
+d.onclick=async e=>{
+ const a=e.target.closest('a')
+ if(!a||e.ctrlKey||e.shiftKey||e.metaKey||e.altKey)return
+ if(a.matches('.tile')&&$('.hd')){e.preventDefault();return live(a)}
+ if(a.hasAttribute('data-close')&&box.open){e.preventDefault();box.close()}
+ if(a.hasAttribute('data-dialog')){
+  e.preventDefault()
+  try{await show(await fetch(a.href))}catch{location=a.href}
+ }
+}
+box.onsubmit=async e=>{
+ e.preventDefault()
+ const f=e.target,b=e.submitter
+ b.disabled=true
+ try{await show(await fetch(f.action,{method:'POST',headers:{'X-Dialog':1},body:new URLSearchParams(new FormData(f))}))}
+ catch{b.disabled=false;b.textContent='Try again'}
+}
+const q=$('[name=q]'),apply=()=>{for(const t of all('.tile'))t.hidden=!t.title.toLowerCase().includes(q.value.toLowerCase().trim())}
+if(q)q.oninput=apply
+let key='',load
+async function live(a){
+ if(box.open||d.hidden||!a&&load)return
+ load?.abort()
+ const j=load=new AbortController(),url=(a||cur()||location).href
+ try{
+  const r=await fetch(url,{headers:{'X-Live':a?'switch':key||'-'},signal:j.signal})
+  if(r.redirected||r.status===404)return location.reload()
+  if(!r.ok||!r.headers.has('X-Live'))throw 0
+  const doc=r.status===204?null:await parse(r)
+  if(j!==load||box.open)return
+  if(a){
+   cur()?.removeAttribute('aria-current')
+   a.setAttribute('aria-current','true')
+   history.pushState(null,'',url)
+   $('.main').scrollTop=0
+   $('.top-note')?.remove()
+  }
+  if(doc)for(const n of all('[data-live]',doc)){
+   const old=$('[data-live='+n.dataset.live+']')
+   if(!old||old.isEqualNode(n))continue
+   for(const x of all('[data-d]',n))x.open=!!$('[data-d='+x.dataset.d+'][open]')
+   const sel='a,button,summary',i=all(sel,old).indexOf(d.activeElement)
+   old.replaceChildren(...n.childNodes)
+   all(sel,old)[i]?.focus({preventScroll:true})
+  }
+  if(q)apply()
+  key=r.headers.get('X-Live')
+  d.title=$('h1').textContent+' - HTTP monitor'
+ }catch{
+  if(j!==load)return
+  if(a)location=url
+  else{key='';$('#upd').textContent='Refresh failed'}
+ }finally{if(j===load)load=null}
+}
+if($('main [data-live]')){
+ cur()?.scrollIntoView({block:'nearest'})
+ setInterval(()=>live(),15000)
+ d.onvisibilitychange=()=>live()
+ onpopstate=()=>location.reload()
+}
+$('.tiles')?.addEventListener('keydown',e=>{
+ const t=all('.tile:not([hidden])'),i=t.indexOf(e.target),s={ArrowDown:1,ArrowUp:-1}[e.key]
+ if(s&&i>=0){e.preventDefault();t[i+s]?.focus()}
+})
+})()

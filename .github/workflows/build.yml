@@ -26,12 +26,18 @@ jobs:
         with:
           go-version-file: go.mod
       - run: test -z "$(gofmt -l cmd internal)"
-      - run: go vet ./...
-      - run: go test -race ./...
+      - run: go vet -tags "$(cat build.tags)" ./...
+      - run: go test -race -tags "$(cat build.tags)" ./...
+      - name: Fuzz parsers and history
+        if: github.event_name == 'schedule'
+        run: |
+          for target in engine/History web/Requests probe/Response enrich/Registry; do
+            go test -tags "$(cat build.tags)" -run '^$' -fuzz "^Fuzz${target#*/}$" -fuzztime=15s "./internal/${target%/*}"
+          done
       - name: Vendored code matches go.sum
         run: go mod vendor && git diff --exit-code && test -z "$(git status --porcelain)"
       - name: Known vulnerabilities
-        run: go run golang.org/x/vuln/cmd/govulncheck@v1.11.0 ./...
+        run: go run golang.org/x/vuln/cmd/govulncheck@v1.11.0 -tags "$(cat build.tags)" ./...
 
   image:
     needs: test
@@ -84,7 +90,7 @@ jobs:
           provenance: mode=max
           sbom: true
       - if: github.event_name == 'push'
-        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
         with:
           subject-name: ghcr.io/${{ github.repository }}
           subject-digest: ${{ steps.push.outputs.digest }}

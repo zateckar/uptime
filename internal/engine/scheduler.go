@@ -51,15 +51,15 @@ func slot(id int64, every time.Duration, after time.Time) time.Time {
 // Run checks monitors until ctx ends, then waits for running checks to stop.
 func (e *Engine) Run(ctx context.Context) error {
 	e.init()
-	list, err := e.Repo.Active(ctx)
+	list, err := e.Repo.Schedule(ctx, 0)
 	if err != nil {
 		return err
 	}
 	e.mu.Lock()
-	for _, m := range list {
-		if e.jobs[m.ID] == nil {
-			every := time.Duration(m.Every) * time.Second
-			e.jobs[m.ID] = &job{every: every, due: slot(m.ID, every, e.now())}
+	for id, interval := range list {
+		if e.jobs[id] == nil {
+			every := time.Duration(interval) * time.Second
+			e.jobs[id] = &job{every: every, due: slot(id, every, e.now())}
 		}
 	}
 	e.mu.Unlock()
@@ -159,10 +159,10 @@ func (e *Engine) CheckNow(id int64) {
 func (e *Engine) Reload(id int64) {
 	e.init()
 	e.mu.Lock() // before reading, so the newest settings win
-	m, err := e.Repo.ActiveOne(context.Background(), id)
+	intervals, err := e.Repo.Schedule(context.Background(), id)
 	j := e.jobs[id]
 	switch {
-	case errors.Is(err, monitors.ErrNotFound):
+	case err == nil && intervals[id] == 0:
 		if j != nil && j.running {
 			j.removed, j.again = true, false // never two checks at once, even if it resumes now
 		} else {
@@ -175,7 +175,7 @@ func (e *Engine) Reload(id int64) {
 			j = &job{}
 			e.jobs[id] = j
 		}
-		j.removed, j.every = false, time.Duration(m.Every)*time.Second
+		j.removed, j.every = false, time.Duration(intervals[id])*time.Second
 		j.again, j.due = j.running, e.now()
 	}
 	e.mu.Unlock()

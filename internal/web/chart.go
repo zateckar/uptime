@@ -17,6 +17,27 @@ const beats = 30
 
 var rangeNames = map[string]string{"24h": "24 hours", "7d": "7 days", "30d": "30 days", "90d": "90 days"}
 
+func intervalLabel(step int64) string {
+	if step < 3600 {
+		return plural(step/60, "minute", "minutes")
+	}
+	return plural(step/3600, "hour", "hours")
+}
+
+func periodLabel(b engine.Bucket, now int64, tz *time.Location) string {
+	a, z := time.Unix(b.Start, 0).In(tz), time.Unix(min(b.End, now), 0).In(tz)
+	const layout = "2 Jan 15:04:05"
+	left, right := a.Format(layout), z.Format(layout)
+	if a.YearDay() == z.YearDay() {
+		right = z.Format("15:04:05")
+	}
+	_, x := a.Zone()
+	if _, y := z.Zone(); x != y {
+		left += " " + a.Format("MST")
+	}
+	return left + "–" + right + " " + z.Format("MST")
+}
+
 func esc(s string) string { return template.HTMLEscapeString(s) }
 
 func num(f float64) string { return strconv.FormatFloat(math.Round(f*10)/10, 'f', -1, 64) }
@@ -31,6 +52,7 @@ func msText(ms int) string {
 // heartbeat draws the newest checks as bars of equal size, newest on the right.
 func heartbeat(cs []check.Check, paused bool, tz *time.Location) template.HTML {
 	var b strings.Builder
+	b.Grow(128 + beats*96)
 	failed := 0
 	for _, c := range cs {
 		if !c.OK() {
@@ -46,7 +68,9 @@ func heartbeat(cs []check.Check, paused bool, tz *time.Location) template.HTML {
 	fmt.Fprintf(&b, `<svg class="beat" viewBox="0 0 238 14" preserveAspectRatio="none" role="img" aria-label="%s">`, label)
 	for i := range beats {
 		class, title := "off", "No check"
-		if k := i - (beats - len(cs)); k >= 0 {
+		if paused {
+			title = "Paused, not checked"
+		} else if k := i - (beats - len(cs)); k >= 0 {
 			c := cs[k]
 			at := time.Unix(c.At, 0).In(tz).Format("2 Jan 15:04")
 			class, title = "ok", at+" Passed"
@@ -54,10 +78,11 @@ func heartbeat(cs []check.Check, paused bool, tz *time.Location) template.HTML {
 				class, title = "no", at+" Failed: "+check.Reason(c.Code)
 			}
 		}
-		if paused {
-			class, title = "off", "Paused, not checked"
-		}
-		fmt.Fprintf(&b, `<g><rect class="%s" x="%d" width="6" height="14"/><title>%s</title></g>`, class, i*8, esc(title))
+		b.WriteString(`<g><rect class="` + class + `" x="`)
+		b.WriteString(strconv.Itoa(i * 8))
+		b.WriteString(`" width="6" height="14"/><title>`)
+		b.WriteString(esc(title))
+		b.WriteString("</title></g>")
 	}
 	b.WriteString("</svg>")
 	return template.HTML(b.String())
@@ -107,6 +132,9 @@ func summarize(bs []engine.Bucket, outs []engine.Outage, from, to int64) Summary
 			s.HighestP95 = max(s.HighestP95, check.Sum(*b.P95))
 		}
 	}
+	if first >= 0 {
+		from = first
+	}
 	for _, o := range outs {
 		end := o.Ended
 		if end == 0 {
@@ -146,10 +174,11 @@ func trendChart(bs []engine.Bucket, outs []engine.Outage, r engine.Range, now in
 	const W, H, L, R, T, B = 1100.0, 230.0, 50.0, 8.0, 24.0, 22.0
 	const h = H - T - B
 	start := now - r.Span
-	checks, peak := 0, 0
+	checks, peak, populated := 0, 0, 0
 	for _, b := range bs {
 		checks += b.N
 		if b.P95 != nil {
+			populated++
 			peak = max(peak, check.Sum(*b.P95))
 		}
 	}
@@ -179,25 +208,40 @@ func trendChart(bs []engine.Bucket, outs []engine.Outage, r engine.Range, now in
 		label = strings.Replace(label, ".", ", highest "+msText(sum.HighestP95)+".", 1)
 	}
 	var s strings.Builder
-	fmt.Fprintf(&s, `<svg class="trend" viewBox="0 0 %g %g" role="img" aria-label="%s">`, W, H, esc(label))
+	s.Grow(1400 + populated*520)
+	// Scale only the data. Axis labels and readouts stay at the UI font size
+	// even on a narrow phone. Percentages use the same plot as the paths.
+	plot := fmt.Sprintf(`<svg class="plot" aria-hidden="true" viewBox="%g 0 %g %g" preserveAspectRatio="none">`, L, W-L-R, H)
+	xpct := func(px float64) string { return strconv.FormatFloat(100*(px-L)/(W-L-R), 'f', 3, 64) + "%" }
+	ypct := func(py float64) string { return strconv.FormatFloat(100*py/H, 'f', 3, 64) + "%" }
+	fmt.Fprintf(&s, `<svg class="trend" role="img" aria-label="%s">%s`, esc(label), plot)
 
-	for p := range check.Phases {
-		var d strings.Builder
-		for _, b := range bs {
-			if b.P95 == nil || b.P95[p] == 0 {
+	// A bucket shares both x coordinates across every layer. The top of
+	// each phase is also the bottom of the next one.
+	var paths [check.Phases]strings.Builder
+	for _, b := range bs {
+		if b.P95 == nil {
+			continue
+		}
+		left, right := num(x(b.Start)), num(x(b.End))
+		total, bottom := 0, num(y(0))
+		for p, ms := range b.P95 {
+			if ms == 0 {
 				continue
 			}
-			lo := 0.0
-			for _, v := range b.P95[:p] {
-				lo += float64(v)
-			}
-			fmt.Fprintf(&d, "M%s %sV%sH%sV%sZ", num(x(b.Start)), num(y(lo)), num(y(lo+float64(b.P95[p]))), num(x(b.End)), num(y(lo)))
+			total += int(ms)
+			upper := num(y(float64(total)))
+			paths[p].WriteString("M" + left + " " + bottom + "V" + upper + "H" + right + "V" + bottom + "Z")
+			bottom = upper
 		}
-		if d.Len() > 0 {
-			fmt.Fprintf(&s, `<path class="ph f%d" d="%s"/>`, p, d.String())
+	}
+	for p := range paths {
+		if paths[p].Len() > 0 {
+			fmt.Fprintf(&s, `<path class="ph f%d" d="%s"/>`, p, paths[p].String())
 		}
 	}
 
+	var axes strings.Builder
 	for i := range 5 {
 		v, class, text := float64(i)*tick, "gl", "0"
 		if i == 0 {
@@ -207,16 +251,23 @@ func trendChart(bs []engine.Bucket, outs []engine.Outage, r engine.Range, now in
 		} else {
 			text = num(v) + " ms"
 		}
-		fmt.Fprintf(&s, `<line class="%s" x1="%g" x2="%g" y1="%[4]s" y2="%[4]s"/><text x="%g" y="%s" text-anchor="end">%s</text>`,
-			class, L, W-R, num(y(v)), L-6, num(y(v)+4), text)
+		fmt.Fprintf(&s, `<line class="%s" x1="%g" x2="%g" y1="%[4]s" y2="%[4]s"/>`, class, L, W-R, num(y(v)))
+		fmt.Fprintf(&axes, `<text x="-6" y="%s" dy="4" text-anchor="end">%s</text>`, ypct(y(v)), text)
 	}
-	for _, t := range axisTimes(r, start, now, tz) {
-		if px := x(t.Unix()); px > L+14 && px < W-24 {
+	for i, t := range axisTimes(r, start, now, tz) {
+		if px := x(t.Unix()); px > L+14 && px < W-26 {
 			layout := "2 Jan"
 			if r.Tier == 0 {
 				layout = "15:04"
 			}
-			fmt.Fprintf(&s, `<text x="%s" y="%g" text-anchor="middle">%s</text>`, num(px), H-6, t.Format(layout))
+			class := "tick"
+			if i%2 != 0 {
+				class += " minor"
+			}
+			if px > W-90 {
+				class += " edge"
+			}
+			fmt.Fprintf(&axes, `<text class="%s" x="%s" y="100%%" dy="-5" text-anchor="middle">%s</text>`, class, xpct(px), t.Format(layout))
 		}
 	}
 
@@ -236,27 +287,34 @@ func trendChart(bs []engine.Bucket, outs []engine.Outage, r engine.Range, now in
 		s.WriteString("H" + num(x(b.End)))
 		pen = true
 	}
-	s.WriteString(`"/>`)
+	s.WriteString(`"/></svg>`)
+	s.WriteString(axes.String())
 
-	layout := map[int]string{0: "15:04", 1: "2 Jan 15:04", 2: "2 Jan 15:04", 3: "2 Jan"}[r.Tier]
-	tip := func(text string) string {
-		return fmt.Sprintf(`<text class="tip" x="%g" y="15" text-anchor="end">%s</text>`, W-R, esc(text))
-	}
+	// When the first observation spans less than a pixel, mark its value
+	// with a point. Never widen the filled time interval to make it visible.
 	for _, b := range bs {
-		w := x(b.End) - x(b.Start)
-		if w <= 0 {
+		if b.P95 != nil && x(b.End)-x(b.Start) < 1 {
+			fmt.Fprintf(&s, `<circle class="sample" cx="%s" cy="%s" r="2.5"/>`, xpct(x(b.Start)), ypct(y(float64(check.Sum(*b.P95)))))
+		}
+	}
+	tip := func(text string) string {
+		return `<foreignObject class="tip" x="-44" y="0" width="100%" height="80"><div xmlns="http://www.w3.org/1999/xhtml">` + esc(text) + `</div></foreignObject>`
+	}
+	seen := false
+	for _, b := range bs {
+		if !seen && b.N == 0 {
 			continue
 		}
-		at := time.Unix(b.Start, 0).In(tz)
-		if r.Tier == 3 {
-			at = at.UTC() // these periods are days in UTC
+		w := x(b.End) - x(b.Start)
+		if w <= 0 && b.N == 0 {
+			continue
 		}
-		text := at.Format(layout) + ": "
+		text := periodLabel(b, now, tz) + " · "
 		switch {
 		case b.N == 0:
 			text += "no checks"
 		case b.P95 == nil:
-			text += "no successful checks"
+			text += plural(int64(b.N), "check", "checks") + " · no successful checks"
 		default:
 			var parts []string
 			for p, v := range b.P95 {
@@ -264,9 +322,20 @@ func trendChart(bs []engine.Bucket, outs []engine.Outage, r engine.Range, now in
 					parts = append(parts, fmt.Sprintf("%s %d", check.PhaseNames[p], v))
 				}
 			}
-			text += fmt.Sprintf("95th percentile %s (%s)", msText(check.Sum(*b.P95)), strings.Join(parts, ", "))
+			text += fmt.Sprintf("%s · 95th percentile %s (%s)", plural(int64(b.N), "check", "checks"), msText(check.Sum(*b.P95)), strings.Join(parts, ", "))
 		}
-		fmt.Fprintf(&s, `<g><rect class="hit" x="%s" y="%g" width="%s" height="%g"/>%s</g>`, num(x(b.Start)), T, num(w), h, tip(text))
+		px := x(b.Start)
+		// Expand into unused space before the first check. On small screens
+		// even a full period can be only two pixels wide.
+		if !seen {
+			px = max(L, min(px, x(b.End)-18))
+			w = x(b.End) - px
+			seen = true
+		} else if b.N > 0 && w < 4 {
+			px = max(L, x(b.End)-4)
+			w = x(b.End) - px
+		}
+		fmt.Fprintf(&s, `<g><rect class="hit" x="%s" y="%s" width="%s" height="%s"/>%s</g>`, xpct(px), ypct(T), xpct(L+w), ypct(h), tip(text))
 	}
 	for _, o := range outs {
 		end, open := o.Ended, ""
@@ -280,7 +349,8 @@ func trendChart(bs []engine.Bucket, outs []engine.Outage, r engine.Range, now in
 		for _, part := range watched(bs, max(o.Started, start), end) {
 			w := math.Max(x(part[1])-x(part[0]), 3)
 			px := math.Min(x(part[0]), W-R-w)
-			fmt.Fprintf(&s, `<g><rect class="halo" x="%s" y="%g" width="%s" height="%g"/><rect class="out" x="%[5]s" y="%[2]g" width="%[6]s" height="%[4]g"/><rect class="near" x="%[7]s" y="%[2]g" width="%[8]s" height="%[4]g"/>%[9]s</g>`,
+			s.WriteString("<g>" + plot)
+			fmt.Fprintf(&s, `<rect class="halo" x="%s" y="%g" width="%s" height="%g"/><rect class="out" x="%[5]s" y="%[2]g" width="%[6]s" height="%[4]g"/><rect class="near" x="%[7]s" y="%[2]g" width="%[8]s" height="%[4]g"/></svg>%[9]s</g>`,
 				num(px-1.5), T, num(w+3), h, num(px), num(w), num(px-4), num(w+8), tip(text))
 		}
 	}

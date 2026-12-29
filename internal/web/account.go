@@ -206,6 +206,30 @@ var zones = strings.Fields(`UTC Africa/Cairo Africa/Johannesburg Africa/Lagos Am
 	Europe/Budapest Europe/Dublin Europe/Helsinki Europe/Istanbul Europe/Kyiv Europe/Lisbon Europe/London Europe/Madrid Europe/Paris Europe/Prague
 	Europe/Rome Europe/Stockholm Europe/Vienna Europe/Warsaw Europe/Zurich Pacific/Auckland`)
 
+// Global pages keep the originating tab's navigation. Only memberships
+// loaded for this request may supply the workspace and role. This is
+// independent of authorization for workspace routes.
+func navigationUser(r *http.Request, u ctxUser) ctxUser {
+	if len(u.Workspaces) > 0 {
+		u.Workspace = u.Workspaces[0]
+		id := r.URL.Query().Get("ws")
+		for _, ws := range u.Workspaces {
+			if sprintf("%d", ws.ID) == id {
+				u.Workspace = ws
+				break
+			}
+		}
+	}
+	return u
+}
+
+func globalRedirect(w http.ResponseWriter, r *http.Request, u ctxUser, path string) error {
+	if ws := navigationUser(r, u).Workspace.ID; ws != 0 {
+		return redirect(w, r, "%s?ws=%d", path, ws)
+	}
+	return redirect(w, r, "%s", path)
+}
+
 func (s *Server) accountPage(w http.ResponseWriter, r *http.Request, u ctxUser) error {
 	return s.accountView(w, r, u, http.StatusOK, "", "")
 }
@@ -227,7 +251,7 @@ func (s *Server) accountView(w http.ResponseWriter, r *http.Request, u ctxUser, 
 		h := hex.EncodeToString(x.Hash)
 		d.Sessions = append(d.Sessions, sessionRow{h, agentName(x.Agent), c.when(x.Created), c.when(x.Seen), h == hex.EncodeToString(u.Session)})
 	}
-	return s.render(w, r, status, "account", page{Title: "Account", User: u, Tab: "account", D: d})
+	return s.render(w, r, status, "account", page{Title: "Account", User: navigationUser(r, u), Tab: "account", D: d})
 }
 
 // agentName shortens a User-Agent to browser and system.
@@ -254,7 +278,7 @@ func (s *Server) accountSave(w http.ResponseWriter, r *http.Request, u ctxUser) 
 			return err
 		}
 		s.flash(w, "Time zone saved", true)
-		return redirect(w, r, "/account")
+		return globalRedirect(w, r, u, "/account")
 	}
 	err := s.Auth.SetPassword(r.Context(), u.ID, r.PostFormValue("old"), r.PostFormValue("new"), u.Session)
 	if err != nil {
@@ -265,7 +289,7 @@ func (s *Server) accountSave(w http.ResponseWriter, r *http.Request, u ctxUser) 
 	}
 	log.Printf("user %d changed their password from %s", u.ID, s.clientIP(r))
 	s.flash(w, "Password changed. Your other sessions were signed out.", true)
-	return redirect(w, r, "/account")
+	return globalRedirect(w, r, u, "/account")
 }
 
 func (s *Server) sessionRevoke(w http.ResponseWriter, r *http.Request, u ctxUser) error {
@@ -277,7 +301,7 @@ func (s *Server) sessionRevoke(w http.ResponseWriter, r *http.Request, u ctxUser
 		return err
 	}
 	s.flash(w, "Session signed out", true)
-	return redirect(w, r, "/account")
+	return globalRedirect(w, r, u, "/account")
 }
 
 /* Workspaces, for the administrator */
@@ -286,6 +310,7 @@ type workspaceRow struct {
 	ID                       int64
 	Name                     string
 	Members, Monitors, Alert int
+	Member                   bool
 }
 
 type workspacesData struct {
@@ -306,17 +331,22 @@ func (s *Server) workspacesView(w http.ResponseWriter, r *http.Request, u ctxUse
 		return err
 	}
 	defer rows.Close()
+	mine := make(map[int64]bool, len(u.Workspaces))
+	for _, ws := range u.Workspaces {
+		mine[ws.ID] = true
+	}
 	for rows.Next() {
 		var x workspaceRow
 		if err := rows.Scan(&x.ID, &x.Name, &x.Members, &x.Monitors); err != nil {
 			return err
 		}
+		x.Member = mine[x.ID]
 		d.List = append(d.List, x)
 	}
 	if err := rows.Err(); err != nil {
 		return err
 	}
-	return s.render(w, r, status, "workspaces", page{Title: "Workspaces", User: u, Tab: "admin", D: d})
+	return s.render(w, r, status, "workspaces", page{Title: "Workspaces", User: navigationUser(r, u), Tab: "admin", D: d})
 }
 
 func (s *Server) workspaceCreate(w http.ResponseWriter, r *http.Request, u ctxUser) error {
@@ -341,7 +371,7 @@ func (s *Server) workspaceDelete(w http.ResponseWriter, r *http.Request, u ctxUs
 	if strings.TrimSpace(r.PostFormValue("confirm")) != strings.TrimSpace(name) {
 		return s.workspacesView(w, r, u, http.StatusUnprocessableEntity, "", "“"+name+"” was not deleted, because the name you typed is different.")
 	}
-	list, err := s.Repo.List(r.Context(), id, "")
+	list, err := s.Repo.List(r.Context(), id, 0)
 	if err != nil {
 		return err
 	}
@@ -353,5 +383,5 @@ func (s *Server) workspaceDelete(w http.ResponseWriter, r *http.Request, u ctxUs
 	}
 	log.Printf("workspace %d was deleted by user %d", id, u.ID)
 	s.flash(w, "Workspace deleted", true)
-	return redirect(w, r, "/admin/workspaces")
+	return globalRedirect(w, r, u, "/admin/workspaces")
 }

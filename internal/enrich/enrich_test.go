@@ -53,10 +53,11 @@ func (f *fixture) add(url string) monitors.Monitor {
 
 // dnsServer answers over UDP from a table of "name/type" to raw record data.
 type dnsServer struct {
-	mu   sync.Mutex
-	recs map[string][][]byte
-	code byte
-	addr string
+	mu       sync.Mutex
+	recs     map[string][][]byte
+	code     byte
+	failType uint16
+	addr     string
 }
 
 func encodeName(n string) (b []byte) {
@@ -90,6 +91,9 @@ func startDNS(t *testing.T) *dnsServer {
 			end := i + 5
 			s.mu.Lock()
 			rs, code := s.recs[fmt.Sprintf("%s/%d", name, typ)], s.code
+			if typ == s.failType {
+				code, rs = 2, nil
+			}
 			s.mu.Unlock()
 			r := append([]byte{q[0], q[1], 0x81, 0x80 | code, 0, 1, 0, byte(len(rs)), 0, 0, 0, 0}, q[12:end]...)
 			for _, d := range rs {
@@ -100,6 +104,181 @@ func startDNS(t *testing.T) *dnsServer {
 		}
 	}()
 	return s
+}
+
+func TestDNSRefreshSchedule(t *testing.T) {
+	f := setup(t)
+	srv := startDNS(t)
+	f.Resolver = srv.resolver()
+	m := f.add("https://a.example.com/")
+	run := func() *DNSInfo {
+		t.Helper()
+		if err := f.refreshDNS(ctx); err != nil {
+			t.Fatal(err)
+		}
+		d, err := LoadDNS(ctx, f.DB, m.ID)
+		if err != nil || d == nil {
+			t.Fatal(d, err)
+		}
+		return d
+	}
+	srv.set(0, map[string][][]byte{"a.example.com./1": {{192, 0, 2, 1}}})
+	first := f.now
+	if d := run(); d.Succeeded != first || len(d.Records) != 1 {
+		t.Fatal(d)
+	}
+	f.now += 86399
+	if d := run(); d.Checked != first {
+		t.Fatal("early refresh", d)
+	}
+	f.now++
+	srv.set(0, map[string][][]byte{"a.example.com./1": {{192, 0, 2, 2}}})
+	srv.mu.Lock()
+	srv.failType = 16
+	srv.mu.Unlock()
+	if d := run(); d.Checked != f.now || d.Succeeded != first || !strings.Contains(d.Error, "TXT") || d.Records[0].Value != "192.0.2.1" {
+		t.Fatal(d)
+	}
+	srv.mu.Lock()
+	srv.failType = 0
+	srv.mu.Unlock()
+	f.now += 299
+	if d := run(); d.Checked != f.now-299 {
+		t.Fatal("early retry", d)
+	}
+	f.now++
+	if d := run(); d.Succeeded != f.now || d.Error != "" || d.Records[0].Value != "192.0.2.2" {
+		t.Fatal(d)
+	}
+	f.now++
+	srv.set(3, nil)
+	if ok, err := f.Request(ctx, m, "dns"); !ok || err != nil {
+		t.Fatal(ok, err)
+	}
+	if d := run(); d.Checked != f.now || d.Succeeded != f.now-1 || d.Error == "" {
+		t.Fatal(d)
+	}
+	if ok, err := f.Request(ctx, m, "dns"); ok || err != nil {
+		t.Fatal(ok, err)
+	}
+}
+
+func TestManualDomainRefresh(t *testing.T) {
+	f := setup(t)
+	r := startRDAP(f)
+	m := f.add("https://a.example.co.uk/")
+	other := f.add("https://b.example.co.uk/")
+	first := f.domain(m)
+	f.now++
+	requests := make(chan bool, 12)
+	for range cap(requests) {
+		go func() {
+			ok, err := f.Request(ctx, m, "domain")
+			if err != nil {
+				t.Error(err)
+			}
+			requests <- ok
+		}()
+	}
+	accepted := 0
+	for range cap(requests) {
+		if <-requests {
+			accepted++
+		}
+	}
+	if accepted != 1 {
+		t.Fatalf("queued %d", accepted)
+	}
+	if ok, err := f.Request(ctx, other, "domain"); ok || err != nil {
+		t.Fatal("shared domain accepted twice", ok, err)
+	}
+	if state, err := f.Refreshes(ctx, other.ID); err != nil || !state["domain"].Pending {
+		t.Fatal(state, err)
+	}
+	r.down = true
+	if d := f.domain(m); d.Error == "" || d.Checked != first.Checked || d.Name != first.Name {
+		t.Fatal(d)
+	}
+	f.now += 299
+	if ok, err := f.Request(ctx, m, "domain"); ok || err != nil {
+		t.Fatal(ok, err)
+	}
+	r.down = false
+	f.now++
+	if ok, err := f.Request(ctx, m, "domain"); !ok || err != nil {
+		t.Fatal(ok, err)
+	}
+	if d := f.domain(m); d.Error != "" || d.Checked != f.now {
+		t.Fatal(d)
+	}
+	if n := len(r.asked); n != 4 {
+		t.Fatal(r.asked)
+	}
+	if _, err := f.DB.W.Exec("UPDATE meta SET v=? WHERE k='rdap'", fmt.Sprintf(`{"At":%d,"TLD":{}}`, f.now)); err != nil {
+		t.Fatal(err)
+	}
+	f.now += 86400
+	if d := f.domain(m); d.Name != first.Name || d.Error != noRDAP || d.Registrar != first.Registrar {
+		t.Fatal(d)
+	}
+}
+
+func TestWorkerWakeAndRestart(t *testing.T) {
+	f := setup(t)
+	reg := startRDAP(f)
+	srv := startDNS(t)
+	f.Resolver = srv.resolver()
+	srv.set(0, map[string][][]byte{"example.co.uk./1": {{192, 0, 2, 1}}})
+	m := f.add("https://example.co.uk/")
+	f.domain(m)
+	if err := f.refreshDNS(ctx); err != nil {
+		t.Fatal(err)
+	}
+	f.now++
+	// A request queued before shutdown must be picked up on startup.
+	if ok, err := f.Request(ctx, m, "domain"); !ok || err != nil {
+		t.Fatal(ok, err)
+	}
+	worker := &Enricher{DB: f.DB, Client: f.Client, BootstrapURL: f.BootstrapURL, Resolver: f.Resolver, Now: f.Now}
+	run, cancel := context.WithCancel(ctx)
+	done := make(chan error, 1)
+	go func() { done <- worker.Run(run) }()
+	defer func() {
+		cancel()
+		if err := <-done; err != nil {
+			t.Error(err)
+		}
+	}()
+	wait := func(kind string) {
+		t.Helper()
+		stop := time.Now().Add(5 * time.Second)
+		for time.Now().Before(stop) {
+			state, err := worker.Refreshes(ctx, m.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if r, ok := state[kind]; ok && !r.Pending {
+				return
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+		t.Fatal(kind, "request still pending")
+	}
+	wait("domain")
+	reg.mu.Lock()
+	n := len(reg.asked)
+	reg.mu.Unlock()
+	if n != 2 {
+		t.Fatal("registry queries", n)
+	}
+	// A running worker should wake without waiting for the minute timer.
+	if ok, err := worker.Request(ctx, m, "dns"); !ok || err != nil {
+		t.Fatal(ok, err)
+	}
+	wait("dns")
+	if d, err := LoadDNS(ctx, f.DB, m.ID); err != nil || d == nil || d.Succeeded != f.now {
+		t.Fatal(d, err)
+	}
 }
 
 func (s *dnsServer) resolver() *net.Resolver {

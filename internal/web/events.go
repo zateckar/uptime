@@ -2,6 +2,7 @@ package web
 
 import (
 	"context"
+	"encoding/json"
 	"math"
 	"net/http"
 
@@ -70,35 +71,42 @@ func (s *Server) events(ctx context.Context, workspace, monitor int64, before st
 		return nil, "", err
 	}
 	rows.Close()
-	for i := range evs {
-		where := "a.outage_id=?"
-		if keys[i][0] == 2 {
-			where = "a.id>=?1 AND a.kind=3 AND (a.monitor_id,a.fingerprint)=(SELECT monitor_id,fingerprint FROM alerts WHERE id=?1)"
-		}
-		if evs[i].Alerts, err = s.alerts(ctx, where, keys[i][1]); err != nil {
-			return nil, "", err
-		}
+	if len(evs) == 0 {
+		return nil, "", nil
 	}
-	return evs, next, nil
+	return evs, next, s.loadAlerts(ctx, keys, evs)
 }
 
-func (s *Server) alerts(ctx context.Context, where string, id int64) (out []AlertRow, err error) {
-	rows, err := s.DB.R.QueryContext(ctx, `SELECT a.id,a.created,coalesce(a.done,0),coalesce(a.next_at,0),a.kind,a.attempts,c.name,c.kind,coalesce(a.error,'')
-		FROM alerts a JOIN channels c ON c.id=a.channel_id WHERE `+where+" ORDER BY a.id", id)
+// Match each page row by its kind and ID. Certificate warnings span channels.
+// JSON binds the ordered page keys as one parameter, with no dynamic SQL.
+func (s *Server) loadAlerts(ctx context.Context, keys [][2]int64, events []Event) error {
+	data, _ := json.Marshal(keys)
+	rows, err := s.DB.R.QueryContext(ctx, `WITH page(i,kind,id) AS (
+        SELECT key,json_extract(value,'$[0]'),json_extract(value,'$[1]') FROM json_each(?)
+    ), deliveries(i,id) AS (
+        SELECT p.i,a.id FROM page p JOIN alerts a ON a.outage_id=p.id WHERE p.kind=1
+        UNION ALL
+        SELECT p.i,a.id FROM page p JOIN alerts first ON first.id=p.id
+        JOIN alerts a ON a.monitor_id=first.monitor_id AND a.fingerprint=first.fingerprint
+        WHERE p.kind=2 AND a.kind=3
+    )
+    SELECT d.i,a.id,a.created,coalesce(a.done,0),coalesce(a.next_at,0),a.kind,a.attempts,c.name,c.kind,coalesce(a.error,'')
+    FROM deliveries d JOIN alerts a ON a.id=d.id JOIN channels c ON c.id=a.channel_id ORDER BY d.i,a.id`, string(data))
 	if err != nil {
-		return nil, err
+		return err
 	}
 	defer rows.Close()
 	for rows.Next() {
+		var i int
 		var a AlertRow
 		var c alert.Channel
-		if err := rows.Scan(&a.ID, &a.At, &a.Done, &a.Next, &a.Kind, &a.Attempts, &c.Name, &c.Kind, &a.Error); err != nil {
-			return nil, err
+		if err := rows.Scan(&i, &a.ID, &a.At, &a.Done, &a.Next, &a.Kind, &a.Attempts, &c.Name, &c.Kind, &a.Error); err != nil {
+			return err
 		}
 		a.Channel = c.Name + " (" + c.KindName() + ")"
-		out = append(out, a)
+		events[i].Alerts = append(events[i].Alerts, a)
 	}
-	return out, rows.Err()
+	return rows.Err()
 }
 
 type alertView struct {
@@ -177,6 +185,7 @@ type incidentsData struct {
 	WS     int64
 	Events []eventView
 	Older  string
+	Newest string
 	Paged  bool
 }
 
@@ -188,6 +197,10 @@ func (s *Server) incidentsPage(w http.ResponseWriter, r *http.Request, u ctxUser
 		return err
 	}
 	d := incidentsData{WS: u.Workspace.ID, Events: eventViews(evs, s.clock(u), true), Paged: r.FormValue("before") != ""}
+	d.Newest = sprintf("/w/%d/incidents", u.Workspace.ID)
+	if monitor > 0 {
+		d.Newest += sprintf("?monitor=%d", monitor)
+	}
 	if next != "" {
 		d.Older = sprintf("/w/%d/incidents?before=%s", u.Workspace.ID, next)
 		if monitor != 0 {

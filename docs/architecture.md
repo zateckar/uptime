@@ -89,7 +89,9 @@ Dockerfile
 
 Every check opens a new connection, so all phases are real. One timeout covers the whole check.
 
-**Redirects** are off, or followed up to a limit (default 5). Each hop passes the network policy again. HTTPS to HTTP is refused. Custom headers are dropped when the origin changes. The five phases describe the final hop; earlier hops appear as a separate "redirects" time, so the parts still add up to the total.
+**Request bodies** are optional for POST, PUT, PATCH, DELETE and OPTIONS. The form normalises line endings to LF and accepts up to 16 KiB of UTF-8 text. The probe sends the text without parsing it or inferring a content type. Changing the body invalidates in-flight results and closes any open outage for the old settings.
+
+**Redirects** are off, or followed up to a limit (default 5). Each hop passes the network policy again. HTTPS to HTTP is refused. Custom headers are dropped when the origin changes. A redirect to GET (301, 302 or 303) drops the body and its content headers. A 307 or 308 replays a body only within the same origin and fails the check if replay would send it elsewhere. The five phases describe the final hop. Earlier hops appear as a separate "redirects" time.
 
 **Network policy.** Private, loopback and link-local addresses are blocked by default. The operator opens internal ranges with `MONITOR_ALLOW_CIDRS=10.0.0.0/8`. Cloud metadata addresses stay blocked regardless.
 
@@ -127,6 +129,8 @@ Every check opens a new connection, so all phases are real. One timeout covers t
 
 **A trend row** holds the number of checks, the number that failed, and the phase times of one real check: the one at the 95th percentile of successful checks in that period. Its phases therefore add up exactly to the 95th percentile shown. Each row is computed from the raw checks before they expire, so the value is exact, and no histograms are stored. A 95th percentile across a whole range cannot be derived from these rows, so the page shows the highest one instead.
 
+The graph reads saved periods first and only decodes recent checks for the remaining periods. Groups use UTC boundaries. Readouts show the period in the user's time zone, clipped at the monitor's first check and the current time. The same start time limits the availability calculation.
+
 **An outage** runs from the first failed check to the next successful one. If it reaches the alert threshold it becomes an incident; it is the same row with an "opened" time. Outages draw the red marks on the graph and give availability and downtime.
 
 **Measured** with SQLite, 100 monitors checked every minute:
@@ -147,17 +151,18 @@ Measurements stop growing after 90 days. Only incidents and alerts keep growing,
 
 ## 7. DNS and domain registration
 
-- **DNS snapshot:** resolver used, A, AAAA, CNAME, NS, MX, TXT and lookup time. Checked hourly; only the current answer and the time it last changed are kept. Record TTLs are not included, because Go's resolver does not expose them.
+- **DNS snapshot** includes A, AAAA, CNAME, NS, MX, TXT, resolver and lookup time. A successful snapshot is due again after 24 hours. A failed or partial lookup retains the previous complete answer and is due again after five minutes. The worker checks for due jobs at startup and a minute after each batch, and wakes on saves or manual requests. The ordinary HTTP probe still resolves the host on every check. Go's resolver does not expose TTLs.
+- **Manual refresh** uses editor-only POSTs on active monitors and the existing background workers. Each monitor has separate DNS and domain cooldowns of five minutes. Known registered domains share the domain cooldown within a workspace. Manual requests bypass the usual lookup interval. Registry discovery still uses the cached IANA list.
 - **RDAP:** server found through the IANA bootstrap file, cached 24 h with backoff after errors. The registered domain is found by asking for parent names, so no public-suffix list is needed.
 - **Limit:** not every registry publishes RDAP. The current IANA file includes `.com`, `.org` and `.cz`, but not **`.de`, `.io` or `.eu`**. Those show "Registry does not publish RDAP". WHOIS is not used as a fallback.
 
 ## 8. Security
 
-**Encryption at rest.** A 32-byte master key comes from `MONITOR_KEY_FILE` or `MONITOR_KEY`. HKDF derives a key per purpose; values use AES-256-GCM bound to their row, so ciphertext cannot be moved between rows. Covered: custom headers, channel tokens and password hashes. The app will not start with a missing or wrong key. `rotate-key` re-encrypts everything.
+**Encryption at rest.** A 32-byte master key comes from `MONITOR_KEY_FILE` or `MONITOR_KEY`. HKDF derives a key per purpose; values use AES-256-GCM bound to their row, so ciphertext cannot be moved between rows. Covered: custom headers, request bodies, channel tokens and password hashes. The app will not start with a missing or wrong key. `rotate-key` re-encrypts everything.
 
 > Losing the key means losing those values. Back it up separately from the database.
 
-**Header values** are write-only: the UI shows names and "stored", never the value.
+**Header values and request bodies** are write-only. The UI shows whether a body is stored. Changing the origin requires removing or re-entering the stored secrets.
 
 **Passwords.** PBKDF2-HMAC-SHA-256 with 600,000 iterations and a per-user salt, then encrypted. Argon2id resists GPUs better but adds `golang.org/x/crypto`; encryption means a stolen database alone cannot be cracked. Sign-in is limited per address and user name, so strangers can neither guess for long nor lock someone out.
 
@@ -190,16 +195,17 @@ workspaces  memberships  invitations
 monitors  monitor_headers  monitor_channels
 recent  trend  outages
 channels  alerts
-certificates  dns  domains
+certificates  dns  domains  refreshes
 meta
 ```
 
 - `outages` holds incidents too. `alerts` is the outbox and the delivery log in one table: a row with a next-attempt time is pending.
 - `meta` holds the key check, the setup token's hash and the list of RDAP servers.
-- `certificates` and `dns` hold only the current state per monitor and when it last changed. `domains` is shared by monitors on the same domain.
+- `certificates` tracks the last certificate seen, the last successful verification and whether the latest HTTPS check received a certificate. `dns` separates the last attempt from the last successful snapshot and its last change. `domains` is shared by monitors on the same domain. `refreshes` stores at most one manual request per monitor and lookup type, including pending status and cooldown.
+- Schema upgrades run in a transaction. Version 2 adds refresh tracking. Version 3 saves `monitors.first_check` once per monitor so the graph retains its start time after raw checks expire. For older databases it uses the earliest raw check when available and falls back to creation time when earlier history may have been aggregated. Version 4 adds the nullable encrypted column `monitors.request_body`. Existing monitors continue sending no body. Version 5 adds `monitors.revision`, initially 1. Each saved edit increments it. The scheduler reads the target and secrets in one snapshot. The writer discards results for deleted, paused or superseded monitors without decrypting the same settings again.
 - Times are Unix seconds. Tables read by key have no separate row ID.
 
-SQLite runs in WAL mode with foreign keys on. `/data` must be a local disk, not a network share. `monitor backup` makes a consistent copy while running; `monitor restore` checks a backup and its key before it replaces the database.
+SQLite runs in WAL mode with foreign keys on. Each of the eight read connections caches up to 64 statements. A rollup reads only completed periods after the latest saved period for that monitor and tier. `/data` must be a local disk, not a network share. `monitor backup` makes a consistent copy while running; `monitor restore` checks a backup and its key before it replaces the database.
 
 ## 11. Pages and JavaScript
 
@@ -209,11 +215,16 @@ Design F: a Windows admin-console look with the Task Manager layout.
 - **Monitor list:** name, state and a heartbeat of the last 30 checks. Beats are equal in size: pale green for passed, strong red for failed, grey while paused. The state is always written beside them, so colour is not the only cue. Hovering a beat shows its time and result. Problems sort first.
 - **Monitor page:** one page without tabs: response-time graph; Certificate, Domain and DNS beside availability and downtime; then incidents and alerts.
 - **Response-time graph:** a line for the 95th percentile of each period, over pale layers showing its DNS, TCP, TLS, TTFB and download share. An outage is a red mark across the full height, as wide as it lasted and at least 3 px; no response time is drawn under it. If a monitor follows redirects, their time is a sixth, grey layer.
-- **Certificate, Domain, DNS:** collapsed `<details>` elements. The closed row always shows validity or expiry; DNS has no expiry, so it shows whether the name resolves and when it last changed.
+- **Certificate, Domain and DNS** show validity or resolution status in the closed row. Earlier details retained after a failure are marked stale. Expanding a section shows the last successful check, when known.
+- **Workspaces and Account** carry the selected workspace in the `ws` query parameter. Navigation uses the user's current memberships and falls back to the first membership if necessary. Access to workspace routes is checked independently.
 - **Incidents and alerts:** one list. Each alert sits under the incident or expiry warning that caused it, with attempts, result and next retry. This is the delivery log.
 - **No results table.** Individual results are still stored, and appear as heartbeats.
 
-Pages are complete HTML with real URLs and forms; everything works without JavaScript. One hand-written `app.js`, target under 3 KB, adds three things: refresh live regions every 15 s, open edit forms in a dialog, and optional keyboard navigation. Chart read-outs and collapsed sections need no JavaScript.
+Pages are complete HTML with real URLs and forms. One hand-written `app.js`, target under 3 KB, refreshes live regions every 15 s, opens edit forms in a dialog and adds optional keyboard navigation. Chart readouts and collapsed sections need no JavaScript. A successful dialog POST returns a 204 with the destination in `Location`, so the browser loads it only once. Ordinary forms keep the 303 redirect.
+
+Selecting a monitor requests its detail alone. On refresh the browser sends the previous versions in `X-Live`. After checking access, the server reads fresh data and compares the template inputs for the detail, sidebar and footer separately. Only changed sections run their templates and draw their SVGs. If all inputs match, the response is an empty 204. A populated chart moves with the clock even between checks. Polling pauses in hidden tabs and while editing. No rendered pages or per-tab state are stored on the server.
+
+Versioned static assets are immutable. Private HTML uses `no-store`. On authenticated HTML GETs, the `app` entry in `Server-Timing` measures server work through rendering and compression, before writing the response. Run `go test ./internal/web -run '^$' -bench BenchmarkPages -benchmem` to measure the signed-in handler without network latency.
 
 ## 12. Image
 
@@ -233,7 +244,9 @@ docker run -d -p 8080:8080 -v monitor:/data \
 
 ## 13. Testing
 
-Go's own test tools only: probe tests against local servers (slow phases, bad certificates, redirect traps, rebinding), OIDC tests against a fake provider with forged tokens, crash-and-restart tests for incidents and the outbox, and a cross-workspace test over every route.
+The Go suite covers probe tests against local servers (slow phases, bad certificates, redirect traps, rebinding), OIDC tests against a fake provider with forged tokens, crash-and-restart tests for incidents and the outbox, and a cross-workspace test over every route.
+
+Go tests run the fuzz seeds on every build. The weekly workflow also fuzzes check history, web requests, probe responses and registry data for 15 seconds each. See [measurements and reproduction steps](performance.md).
 
 ## 14. Build order
 

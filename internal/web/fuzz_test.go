@@ -38,7 +38,7 @@ func FuzzRequests(f *testing.F) {
 	}
 	private := len(routes)
 	routes = append(routes, "GET /login", "POST /login", "GET /setup", "POST /setup", "GET /invite/x", "POST /invite/x", "GET /oidc/start", "GET /oidc/callback", "GET /static/x", "GET /x")
-	keys := []string{"name", "url", "expect", "keyword", "hn", "hv", "hs", "channel", "every", "kind", "token", "chat", "role", "email", "invitation", "login", "password", "next", "period", "q", "range", "timezone", "session", "current", "new", "ws"}
+	keys := []string{"name", "url", "expect", "keyword", "hn", "hv", "hs", "channel", "every", "kind", "token", "chat", "role", "email", "invitation", "login", "password", "next", "period", "q", "range", "timezone", "session", "current", "new", "ws", "body", "remove_body"}
 	good := map[string]string{"name": "Shop", "url": "https://shop.example.com/", "method": "GET", "every": "60", "timeout": "10", "expect": "200-299", "threshold": "3", "redirects": "5", "cert_days": "14"}
 
 	for i := range routes {

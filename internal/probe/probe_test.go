@@ -257,6 +257,7 @@ func TestRedirectRefused(t *testing.T) {
 	base := "https://example.com:" + port(s)
 	for target, code := range map[string]uint16{
 		"http://example.com/": check.CodeRedirect, "ftp://example.com/": check.CodeRedirect, "https://u:p@example.com/": check.CodeRedirect,
+		"https://example.com:99999/": check.CodeRedirect, "https://example.com:0/": check.CodeRedirect,
 		base + "/again": check.CodeRedirect, "https://10.0.0.1/": check.CodeBlocked, "https://[::1]/": check.CodeBlocked,
 	} {
 		to = target
@@ -286,6 +287,51 @@ func TestRedirectsOffAndMethods(t *testing.T) {
 		want(t, "method", local(nil).Do(ctx, m), 200)
 		if method.Load() != after {
 			t.Errorf("%d: %v, want %s", code, method.Load(), after)
+		}
+	}
+}
+
+func TestRequestBodyRedirects(t *testing.T) {
+	const payload = "first\nsecond\n"
+	other := serve(t, func(w http.ResponseWriter, r *http.Request) {
+		t.Error("followed a cross-origin redirect requiring a body")
+	})
+	s := serve(t, func(w http.ResponseWriter, r *http.Request) {
+		got, err := io.ReadAll(r.Body)
+		if err != nil {
+			t.Error(err)
+		}
+		var code int
+		if _, err := fmt.Sscanf(r.URL.Path, "/%d", &code); err == nil {
+			to := "/end"
+			if r.URL.RawQuery == "other" {
+				to = other.URL
+			}
+			http.Redirect(w, r, to, code)
+			return
+		}
+		switch r.Method {
+		case "GET":
+			if len(got) != 0 || r.Header.Get("Content-Type") != "" {
+				t.Error("redirected GET kept the request content")
+			}
+		case "PATCH":
+			if string(got) != payload || r.Header.Get("Content-Type") != "text/plain" {
+				t.Error("missing replay of request content")
+			}
+		default:
+			t.Error(r.Method)
+		}
+	})
+	m := mon(s.URL)
+	m.Method, m.Body = "PATCH", payload
+	m.Headers = []monitors.Header{{Name: "Content-Type", Value: "text/plain"}}
+	for _, status := range []string{"301", "302", "303", "307", "308"} {
+		m.URL = s.URL + "/" + status
+		want(t, status, local(nil).Do(ctx, m), 200)
+		if status == "307" || status == "308" {
+			m.URL += "?other"
+			want(t, status, local(nil).Do(ctx, m), check.Failed|check.CodeRedirect)
 		}
 	}
 }

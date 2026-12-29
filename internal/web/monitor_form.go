@@ -28,6 +28,9 @@ type monitorFormData struct {
 	Rows                        [][]field
 	Headers                     []headerRow
 	HeadersErr                  string
+	ShowHeaders                 bool
+	StoredBody, RemoveBody      bool
+	BodyErr                     string
 	Channels                    []channelBox
 	Action, Back, Submit, Error string
 }
@@ -71,10 +74,17 @@ func (s *Server) monitorFormView(w http.ResponseWriter, r *http.Request, u ctxUs
 	d := monitorFormData{WS: u.Workspace.ID, ID: m.ID, Name: m.Name, Headers: append(hs, headerRow{}, headerRow{}), HeadersErr: errs["headers"], Rows: [][]field{
 		{f("name", "Name", "", "", 0, 0)},
 		{address},
-		{method, f("every", "Check every", "number", "seconds", 30, 86400), f("timeout", "Timeout", "number", "seconds", 1, 60)},
-		{f("expect", "Expected status", "", "such as 200-299,404", 0, 0), keyword, f("threshold", "Open an incident after", "number", "failures in a row", 1, 20)},
-		{f("redirects", "Follow redirects", "number", "at most; 0 turns them off", 0, 10), f("cert_days", "Warn before certificate expiry", "number", "days", 1, 90)},
+		{method, f("every", "Check interval (s)", "number", "", 30, 86400), f("timeout", "Timeout (s)", "number", "", 1, 60)},
+		{f("expect", "Expected status", "", "Example 200-299,404", 0, 0), keyword, f("threshold", "Consecutive failures", "number", "Before opening an incident", 1, 20)},
+		{f("redirects", "Maximum redirects", "number", "0 disables redirects", 0, 10), f("cert_days", "Certificate warning (days)", "number", "Before expiry", 1, 90)},
 	}}
+	d.StoredBody, d.RemoveBody, d.BodyErr = m.HasBody, v.Has("remove_body"), errs["body"]
+	d.ShowHeaders = d.HeadersErr != ""
+	for _, h := range hs {
+		if h.Name != "" {
+			d.ShowHeaders = true
+		}
+	}
 	for _, c := range chs {
 		d.Channels = append(d.Channels, channelBox{c, slices.Contains(m.Channels, c.ID) || m.ID == 0 && r.Method == "GET"})
 	}
@@ -100,10 +110,16 @@ func (s *Server) monitorSave(w http.ResponseWriter, r *http.Request, u ctxUser) 
 	}
 	m := monitors.Monitor{ID: pathID(r, "id"), Workspace: u.Workspace.ID, Name: p.Get("name"), URL: p.Get("url"), Method: p.Get("method"), Expect: p.Get("expect"),
 		Keyword: p.Get("keyword"), Every: n("every"), Timeout: n("timeout"), Redirects: n("redirects"), Threshold: n("threshold"), CertDays: n("cert_days")}
+	// Native forms submit CRLF, while the dialog submits LF.
+	m.Body = strings.ReplaceAll(p.Get("body"), "\r\n", "\n")
+	storedBody := false
 	if r.PathValue("id") != "" {
-		if _, err := s.Repo.Get(r.Context(), m.Workspace, m.ID, false); err != nil {
+		old, err := s.Repo.Get(r.Context(), m.Workspace, m.ID, false)
+		if err != nil {
 			return err
 		}
+		storedBody = old.HasBody
+		m.HasBody = storedBody && !p.Has("remove_body")
 	}
 	for _, c := range p["channel"] {
 		id, _ := strconv.ParseInt(c, 10, 64)
@@ -133,6 +149,9 @@ func (s *Server) monitorSave(w http.ResponseWriter, r *http.Request, u ctxUser) 
 		}
 	}
 	errs := monitors.Validate(&m)
+	if p.Has("remove_body") && m.Body != "" {
+		errs["body"] = "Either remove the stored body or enter a replacement."
+	}
 	if len(m.Headers)+len(keep) > 20 {
 		errs["headers"] = "Use up to 20 headers."
 	}
@@ -142,12 +161,20 @@ func (s *Server) monitorSave(w http.ResponseWriter, r *http.Request, u ctxUser) 
 	if len(errs) == 0 {
 		err := s.Repo.Save(r.Context(), &m, keep)
 		if errors.Is(err, monitors.ErrReenter) {
-			errs["headers"], retype = err.Error(), false
-		} else if err != nil {
+			errs["headers"], retype = monitors.ErrReenter.Error(), false
+		}
+		if errors.Is(err, monitors.ErrReenterBody) {
+			errs["body"] = monitors.ErrReenterBody.Error()
+		}
+		if err != nil && len(errs) == 0 {
 			return err
 		}
 	}
 	if len(errs) > 0 {
+		m.HasBody = storedBody
+		if p.Get("body") != "" && errs["body"] == "" {
+			errs["body"] = "Enter the request body again."
+		}
 		if retype { // secrets are never sent back to the page
 			errs["headers"] = strings.TrimSpace(errs["headers"] + " Enter new header values again.")
 		}

@@ -2,12 +2,14 @@ package web
 
 import (
 	"context"
+	"encoding/binary"
 	"encoding/hex"
 	"html/template"
 	"net/http"
 	"net/url"
 	"slices"
 	"strings"
+	"time"
 
 	"monitor/internal/alert"
 	"monitor/internal/check"
@@ -17,13 +19,19 @@ import (
 )
 
 type tile struct {
-	ID      int64
-	Name    string
-	Link    string
-	State   St
-	Beat    template.HTML
-	Current bool
-	order   int
+	ID        int64
+	Name, URL string
+	Link      string
+	State     St
+	checks    []check.Check
+	Paused    bool
+	loc       *time.Location
+	Current   bool
+	order     int
+}
+
+func (t tile) Beat() template.HTML {
+	return heartbeat(t.checks, t.Paused, t.loc)
 }
 
 type rangeLink struct {
@@ -35,31 +43,63 @@ type kv struct{ K, V string }
 
 // fold is a collapsed section whose closed row shows the state.
 type fold struct {
-	Key, Name string
-	State     St
-	Rows      []kv
-	Note      string
-	Records   []enrich.Record
+	Key, Name        string
+	State            St
+	Rows             []kv
+	Note             string
+	Records          []enrich.Record
+	RefreshURL, Wait string
+	Open             bool
 }
 
 type monitorData struct {
-	WS                  int64
-	Query               string
-	Tiles               []tile
-	Any                 bool // the workspace has monitors
-	M                   *monitors.Monitor
-	State               St
-	Why, Back           string
-	Ranges              []rangeLink
-	Redirects           bool
-	Chart               template.HTML
-	Folds               []fold
-	RangeName           string
-	Stats               []kv
-	Events              []eventView
-	Older               string
-	CanEdit             bool
-	NoChannels, HasChan bool
+	WS        int64
+	Query     string
+	Tiles     []tile
+	Any       bool // the workspace has monitors
+	M         *monitors.Monitor
+	State     St
+	Why       string
+	Ranges    []rangeLink
+	Redirects bool
+	Buckets   []engine.Bucket
+	Outages   []engine.Outage
+	Range     engine.Range
+	Now       int64
+	loc       *time.Location
+	Folds     []fold
+	RangeName string
+	Interval  string
+	RangeKey  string
+	Stats     []kv
+	Events    []eventView
+	Older     string
+	CanEdit   bool
+	HasChan   bool
+}
+
+func (d monitorData) Chart() template.HTML {
+	return trendChart(d.Buckets, d.Outages, d.Range, d.Now, d.loc)
+}
+
+// Include the user's time zone explicitly because loc is private.
+// The detail and the sidebar can change independently.
+func (d monitorData) liveInputs(name, zone string) any {
+	if name == "detail" {
+		d.Tiles = nil
+		return []any{zone, d}
+	}
+	// Heartbeats use only timestamps and status codes. Include the count
+	// to keep adjacent monitors' samples distinct.
+	samples := make([]byte, 0, len(d.Tiles)*(1+beats*10))
+	for _, t := range d.Tiles {
+		samples = append(samples, byte(len(t.checks)))
+		for _, c := range t.checks {
+			samples = binary.LittleEndian.AppendUint64(samples, uint64(c.At))
+			samples = binary.LittleEndian.AppendUint16(samples, c.Code)
+		}
+	}
+	return []any{zone, d.WS, d.RangeKey, d.Tiles, samples}
 }
 
 func stateView(st engine.State) St {
@@ -90,30 +130,29 @@ func (s *Server) monitorPage(w http.ResponseWriter, r *http.Request, u ctxUser) 
 		return l
 	}
 
-	all, err := s.Repo.List(ctx, ws, "")
+	id := pathID(r, "id")
+	switching := r.Header.Get("X-Live") == "switch" && id != 0
+	var only int64
+	if switching {
+		only = id
+	}
+	all, err := s.Repo.List(ctx, ws, only)
 	if err != nil {
 		return err
-	}
-	list := all
-	if q != "" {
-		if list, err = s.Repo.List(ctx, ws, q); err != nil {
-			return err
-		}
 	}
 	open, err := s.Engine.OpenOutages(ctx, ws)
 	if err != nil {
 		return err
 	}
-	expiring, err := enrich.ExpiringCerts(ctx, s.DB, ws, now)
-	if err != nil {
-		return err
+	var expiring map[int64]int
+	if !switching {
+		expiring, err = enrich.ExpiringCerts(ctx, s.DB, ws, now)
+		if err != nil {
+			return err
+		}
 	}
-	d := monitorData{WS: ws, Query: q, Any: len(all) > 0, RangeName: rangeNames[rg.Name], CanEdit: u.Can(2)}
-	d.Back = sprintf("/w/%d/monitors", ws)
-	if q != "" {
-		d.Back += "?" + url.Values{"q": {q}}.Encode()
-	}
-
+	d := monitorData{WS: ws, Query: q, Any: len(all) > 0, RangeName: rangeNames[rg.Name], Interval: intervalLabel(rg.Step), CanEdit: u.Can(2)}
+	d.RangeKey = rg.Name
 	down, failing := 0, 0
 	for _, m := range all {
 		switch engine.StateOf(m.Paused, open[m.ID], true) {
@@ -123,13 +162,27 @@ func (s *Server) monitorPage(w http.ResponseWriter, r *http.Request, u ctxUser) 
 			failing++
 		}
 	}
-	for _, m := range list {
-		cs, err := s.Engine.Trends.Last(ctx, m.ID, beats)
-		if err != nil {
-			return err
+	filter := strings.ToLower(q)
+	var ids []int64
+	var list []*monitors.Monitor
+	for i := range all {
+		m := &all[i].Monitor
+		match := !switching && (filter == "" || strings.Contains(strings.ToLower(m.Name), filter) || strings.Contains(strings.ToLower(m.URL), filter))
+		if match {
+			list = append(list, m)
 		}
+		if match || m.ID == id {
+			ids = append(ids, m.ID)
+		}
+	}
+	recent, err := s.Engine.Trends.LastBatch(ctx, ids, beats, now)
+	if err != nil {
+		return err
+	}
+	for _, m := range list {
+		cs := recent[m.ID]
 		st := engine.StateOf(m.Paused, open[m.ID], len(cs) > 0)
-		t := tile{ID: m.ID, Name: m.Name, Link: link(m.ID, rg.Name), State: stateView(st), Beat: heartbeat(cs, m.Paused, u.Location()), order: int(st) * 2}
+		t := tile{ID: m.ID, Name: m.Name, URL: m.URL, Link: link(m.ID, rg.Name), State: stateView(st), checks: cs, Paused: m.Paused, loc: u.Location(), order: int(st) * 2}
 		if _, soon := expiring[m.ID]; soon && st == engine.Up {
 			t.State, t.order = warn("Certificate"), int(engine.Up)*2-1
 		}
@@ -137,18 +190,28 @@ func (s *Server) monitorPage(w http.ResponseWriter, r *http.Request, u ctxUser) 
 	}
 	slices.SortStableFunc(d.Tiles, func(a, b tile) int { return a.order - b.order })
 
-	id := pathID(r, "id")
 	if r.PathValue("id") == "" && len(d.Tiles) > 0 {
 		id = d.Tiles[0].ID
 	}
 	if r.PathValue("id") != "" || id != 0 {
-		m, err := s.Repo.Get(ctx, ws, id, false)
-		if err != nil {
+		i := slices.IndexFunc(all, func(m monitors.Summary) bool { return m.ID == id })
+		if i < 0 {
+			return monitors.ErrNotFound
+		}
+		m := &all[i].Monitor
+		d.M, d.HasChan = m, all[i].HasChannel
+		if err := s.monitorDetail(ctx, u, &d, rg, open[id], len(recent[id]) > 0); err != nil {
 			return err
 		}
-		d.M = &m
-		if err := s.monitorDetail(ctx, u, &d, rg, open[id]); err != nil {
-			return err
+		if !m.IsIP() && strings.Contains(m.Host(), ".") {
+			for i := range d.Folds {
+				f := &d.Folds[i]
+				f.Open = r.URL.Query().Get("open") == f.Key
+				if d.CanEdit && !m.Paused && f.Key != "tls" {
+					v := url.Values{"kind": {f.Key}, "r": {rg.Name}, "q": {q}}
+					f.RefreshURL = sprintf("/w/%d/monitors/%d/refresh?", ws, id) + v.Encode()
+				}
+			}
 		}
 		for i := range d.Tiles {
 			d.Tiles[i].Current = d.Tiles[i].ID == id
@@ -165,7 +228,7 @@ func (s *Server) monitorPage(w http.ResponseWriter, r *http.Request, u ctxUser) 
 		Foot: []string{plural(int64(len(all)), "monitor", "monitors"), sprintf("%d down", down), sprintf("%d failing", failing)}})
 }
 
-func (s *Server) monitorDetail(ctx context.Context, u ctxUser, d *monitorData, rg engine.Range, o *engine.Outage) error {
+func (s *Server) monitorDetail(ctx context.Context, u ctxUser, d *monitorData, rg engine.Range, o *engine.Outage, checked bool) error {
 	m, c := d.M, s.clock(u)
 	bs, err := s.Engine.Trends.Buckets(ctx, m.ID, rg, c.now)
 	if err != nil {
@@ -177,19 +240,19 @@ func (s *Server) monitorDetail(ctx context.Context, u ctxUser, d *monitorData, r
 	if err != nil {
 		return err
 	}
-	last, err := s.Engine.Trends.Last(ctx, m.ID, 1)
-	if err != nil {
-		return err
-	}
-	d.State = stateView(engine.StateOf(m.Paused, o, len(last) > 0))
+	d.State = stateView(engine.StateOf(m.Paused, o, checked))
 	switch {
 	case o != nil:
 		d.Why = check.Reason(o.Code) + ", since " + c.soon(o.Started)
-	case len(last) == 0 && !m.Paused:
-		d.Why = "Waiting for the first check"
+	case !checked && !m.Paused:
+		d.State.Text = "Waiting for the first check"
 	}
-	d.HasChan = len(m.Channels) > 0
-	d.Chart = trendChart(bs, outs, rg, c.now, u.Location())
+
+	d.Range, d.loc = rg, c.loc
+	// An empty chart shows a fixed message regardless of the clock.
+	if slices.ContainsFunc(bs, func(b engine.Bucket) bool { return b.N > 0 }) {
+		d.Buckets, d.Outages, d.Now = bs, outs, c.now
+	}
 	d.Redirects = hasRedirects(bs)
 	sum := summarize(bs, outs, start, c.now)
 	downtime, high := "None", "–"
@@ -214,6 +277,22 @@ func (s *Server) monitorDetail(ctx context.Context, u ctxUser, d *monitorData, r
 		return err
 	}
 	d.Folds = []fold{cert, domain, dns}
+	if d.CanEdit && !m.Paused {
+		requests, err := s.Enricher.Refreshes(ctx, m.ID)
+		if err != nil {
+			return err
+		}
+		for i := range d.Folds {
+			f := &d.Folds[i]
+			if r, ok := requests[f.Key]; ok {
+				if r.Pending {
+					f.Wait = "Refresh queued"
+				} else {
+					f.Wait = "Available at " + c.at(r.Next).Format("15:04:05")
+				}
+			}
+		}
+	}
 	evs, next, err := s.events(ctx, m.Workspace, m.ID, "", 20)
 	if err != nil {
 		return err
@@ -243,6 +322,22 @@ func list(ss []string) string {
 	return strings.Join(ss, ", ")
 }
 
+func (c clock) successful(at int64) kv {
+	value := "No successful check recorded"
+	if at != 0 {
+		value = c.at(at).Format("2 Jan 2006 15:04:05")
+	}
+	return kv{"Last successful check", value}
+}
+
+func (f *fold) stale(reason string) {
+	f.State.Text = "Stale · " + f.State.Text
+	if f.State.Class != "down" {
+		f.State.Class = "failing"
+	}
+	f.Note = reason
+}
+
 func (s *Server) certFold(ctx context.Context, m *monitors.Monitor, c clock) (fold, error) {
 	f := fold{Key: "tls", Name: "Certificate"}
 	if !m.HTTPS() {
@@ -268,11 +363,18 @@ func (s *Server) certFold(ctx context.Context, m *monitors.Monitor, c clock) (fo
 	default:
 		f.State = good("Valid until " + c.date(x.NotAfter) + " (" + left + ")")
 	}
-	f.Rows = []kv{
+	if x.Missed {
+		f.stale("The latest check received no certificate. Showing the last certificate seen.")
+	}
+	f.Rows = []kv{c.successful(x.Verified)}
+	if x.Seen != x.Verified {
+		f.Rows = append(f.Rows, kv{"Last seen", c.at(x.Seen).Format("2 Jan 2006 15:04:05")})
+	}
+	f.Rows = append(f.Rows, []kv{
 		{"Validity", c.date(x.NotBefore) + " to " + c.date(x.NotAfter)}, {"Subject", x.Subject}, {"Issuer", x.Issuer}, {"Alternative names", list(x.SANs)},
 		{"Serial", colons(x.Serial)}, {"Protocol", x.Protocol}, {"Cipher", x.Cipher}, {"SHA-256 fingerprint", colons(hex.EncodeToString(x.Fingerprint))},
 		{"Expiry warning", plural(int64(m.CertDays), "day", "days") + " before expiry, once per channel"},
-	}
+	}...)
 	return f, nil
 }
 
@@ -313,10 +415,10 @@ func (s *Server) domainFold(ctx context.Context, m *monitors.Monitor, c clock) (
 	if registrar == "" {
 		registrar = "Not published"
 	}
-	f.Rows = []kv{{"Domain", x.Name}, {"Registrar", registrar}, {"Created", day(x.Created)}, {"Updated", day(x.Updated)}, {"Expires", day(x.Expires)},
-		{"Status", list(x.Statuses)}, {"Nameservers", list(x.Nameservers)}, {"Source", "RDAP, checked " + c.when(x.Checked)}}
+	f.Rows = []kv{c.successful(x.Checked), {"Domain", x.Name}, {"Registrar", registrar}, {"Created", day(x.Created)}, {"Updated", day(x.Updated)}, {"Expires", day(x.Expires)},
+		{"Status", list(x.Statuses)}, {"Nameservers", list(x.Nameservers)}, {"Source", "RDAP"}}
 	if x.Error != "" {
-		f.Rows = append(f.Rows, kv{"Last update failed", x.Error})
+		f.stale("Last update failed. " + x.Error + ". Showing the previous registration details.")
 	}
 	return f, nil
 }
@@ -336,12 +438,48 @@ func (s *Server) dnsFold(ctx context.Context, m *monitors.Monitor, c clock) (fol
 		return f, nil
 	}
 	f.State = good("Resolves, unchanged since " + c.date(x.Changed))
+	f.Rows = []kv{c.successful(x.Succeeded)}
 	if x.Error != "" {
 		f.State = bad(x.Error)
+		f.Rows = append(f.Rows, kv{"Last attempt", c.when(x.Checked)})
+		if len(x.Records) > 0 {
+			f.stale("Showing the previous DNS records. Failed lookups retry after five minutes.")
+		}
 	}
-	f.Rows = []kv{{"Resolver", x.Resolver}, {"Checked", c.when(x.Checked)}, {"Last changed", c.when(x.Changed)}, {"Lookup time", msText(x.Ms)}}
+	if len(x.Records) > 0 {
+		f.Rows = append(f.Rows, kv{"Last changed", c.when(x.Changed)})
+	}
+	f.Rows = append(f.Rows, kv{"Resolver", x.Resolver}, kv{"Lookup time", msText(x.Ms)})
 	f.Records = x.Records
 	return f, nil
+}
+
+func (s *Server) monitorRefresh(w http.ResponseWriter, r *http.Request, u ctxUser) error {
+	m, err := s.Repo.Get(r.Context(), u.Workspace.ID, pathID(r, "id"), false)
+	if err != nil {
+		return err
+	}
+	query := r.URL.Query()
+	kind := query.Get("kind")
+	if m.Paused {
+		s.flash(w, "Resume this monitor before refreshing its details.", false)
+	} else {
+		queued, err := s.Enricher.Request(r.Context(), m, kind)
+		if err != nil {
+			return err
+		}
+		if !queued {
+			s.flash(w, "A refresh was already requested. Please wait five minutes between requests.", false)
+		}
+	}
+	v := url.Values{"open": {kind}}
+	if q := query.Get("q"); q != "" {
+		v.Set("q", q)
+	}
+	if rg := query.Get("r"); rg != "" && rg != "24h" {
+		v.Set("r", rg)
+	}
+	return redirect(w, r, "/w/%d/monitors/%d?%s#validity", m.Workspace, m.ID, v.Encode())
 }
 
 func (s *Server) monitorCheck(w http.ResponseWriter, r *http.Request, u ctxUser) error {

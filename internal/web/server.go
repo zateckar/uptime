@@ -49,6 +49,7 @@ type ctxUser struct {
 	Session    []byte
 	Workspace  auth.Workspace
 	Workspaces []auth.Workspace
+	started    time.Time
 }
 
 func (u ctxUser) Can(r int) bool { return u.Workspace.Role >= auth.Role(r) }
@@ -75,6 +76,7 @@ func (s *Server) workspaceRoutes() []route {
 		{"POST /w/{ws}/monitors/{id}/edit", e, s.monitorSave},
 		{"POST /w/{ws}/monitors/{id}/delete", e, s.monitorDelete},
 		{"POST /w/{ws}/monitors/{id}/check", e, s.monitorCheck},
+		{"POST /w/{ws}/monitors/{id}/refresh", e, s.monitorRefresh},
 		{"POST /w/{ws}/monitors/{id}/pause", e, s.monitorPause},
 		{"POST /w/{ws}/monitors/{id}/resume", e, s.monitorPause},
 		{"GET /w/{ws}/incidents", v, s.incidentsPage},
@@ -179,6 +181,7 @@ func (s *Server) run(w http.ResponseWriter, r *http.Request, u ctxUser, h handle
 }
 
 func (s *Server) user(r *http.Request) (u ctxUser, err error) {
+	u.started = time.Now()
 	c, err := r.Cookie(s.cookieName("session"))
 	if err != nil {
 		return u, auth.ErrNoSession
@@ -295,6 +298,14 @@ func (s *Server) takeFlash(w http.ResponseWriter, r *http.Request) (text string,
 }
 
 func redirect(w http.ResponseWriter, r *http.Request, format string, ids ...any) error {
-	http.Redirect(w, r, sprintf(format, ids...), http.StatusSeeOther)
+	to := sprintf(format, ids...)
+	// A dialog displays validation errors in place. On success let the
+	// browser navigate once, without fetch first following the same URL.
+	if r.Method == "POST" && r.Header.Get("X-Dialog") == "1" && strings.HasPrefix(to, "/w/") {
+		w.Header().Set("Location", to)
+		w.WriteHeader(http.StatusNoContent)
+		return nil
+	}
+	http.Redirect(w, r, to, http.StatusSeeOther)
 	return nil
 }

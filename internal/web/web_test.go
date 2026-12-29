@@ -65,7 +65,7 @@ func newApp(t testing.TB) *app {
 		return &http.Response{StatusCode: 200, Header: http.Header{}, Body: io.NopCloser(strings.NewReader(`{"ok":true}`))}, nil
 	}
 	a.Server = &Server{Cfg: config.Config{URL: u}, DB: db, Auth: &auth.Auth{DB: db, Box: box, Now: clock, Iterations: 1000}, Repo: repo, Channels: chs, Now: clock,
-		Engine: &engine.Engine{DB: db, Repo: repo, Trends: &engine.Trends{DB: db}, Now: clock}, Enricher: &enrich.Enricher{DB: db},
+		Engine: &engine.Engine{DB: db, Repo: repo, Trends: &engine.Trends{DB: db}, Now: clock}, Enricher: &enrich.Enricher{DB: db, Now: clock},
 		Outbox: &alert.Outbox{Channels: chs, Client: &http.Client{Transport: a}, Now: clock}}
 	a.h = a.Handler()
 	return a
@@ -464,6 +464,60 @@ func TestMonitorForm(t *testing.T) {
 	has(t, c.get(base+"/1"), 404)
 }
 
+func TestMonitorRequestBody(t *testing.T) {
+	a := newApp(t)
+	c := a.user("editor", false)
+	ws := a.workspace("Shop", c)
+	const base = "/w/1/monitors"
+	const edit = base + "/1/edit"
+	const secret = "private-payload"
+	has(t, c.get(base+"/new"), 200, "Request body", `<textarea name="body"`)
+	for _, method := range []string{"GET", "HEAD"} {
+		w := c.post(base+"/new", form("method", method, "body", secret)...)
+		has(t, w, 422, "Remove the request body")
+		lacks(t, w, secret)
+	}
+	has(t, c.post(base+"/new", form("method", "POST", "body", strings.Repeat("x", 16385))...), 422, "16 KiB")
+	w := c.post(base+"/new", form("method", "POST", "name", "", "body", secret)...)
+	has(t, w, 422, "Enter the request body again.")
+	lacks(t, w, secret)
+	has(t, c.post(base+"/new", form("method", "POST", "body", "  "+secret+"\r\n")...), 303)
+	checkBody := func(want string) {
+		t.Helper()
+		m, err := a.Repo.ActiveOne(ctx, 1)
+		if err != nil || m.Body != want || m.HasBody != (want != "") {
+			t.Fatalf("incorrect body for check: %v", err)
+		}
+		public, err := a.Repo.Get(ctx, ws, 1, false)
+		if err != nil || public.Body != "" || public.HasBody != m.HasBody {
+			t.Fatal("body was not redacted correctly")
+		}
+	}
+	checkBody("  " + secret + "\n")
+	var sealed []byte
+	if err := a.DB.R.QueryRow("SELECT request_body FROM monitors WHERE id=1").Scan(&sealed); err != nil || len(sealed) == 0 || bytes.Contains(sealed, []byte(secret)) {
+		t.Fatal("body missing or unencrypted")
+	}
+	w = c.get(edit)
+	has(t, w, 200, "Request body · Stored", "Remove stored body")
+	lacks(t, w, secret)
+	lacks(t, c.get(base), secret)
+	has(t, c.post(edit, form("method", "POST", "name", "Renamed")...), 303)
+	has(t, c.post(edit, form("method", "POST", "url", "https://other.example.com/")...), 422, "Enter the request body again or remove it.")
+	has(t, c.post(edit, form()...), 422, "Remove the request body")
+	has(t, c.post(edit, form("method", "PUT", "body", secret, "remove_body", "on")...), 422, "Either remove")
+	checkBody("  " + secret + "\n")
+	has(t, c.post(edit, form("method", "PUT", "body", "replacement")...), 303)
+	checkBody("replacement")
+	has(t, c.post(edit, form("remove_body", "on")...), 303)
+	checkBody("")
+	has(t, c.post(edit, form("method", "PATCH", "body", strings.Repeat("x", 16384))...), 303)
+	has(t, c.post(base+"/1/delete"), 303)
+	if a.count("monitors WHERE request_body IS NOT NULL") != 0 {
+		t.Fatal("deleted monitor retained request body")
+	}
+}
+
 func TestMonitorPage(t *testing.T) {
 	a := newApp(t)
 	c := a.user("ada", false)
@@ -483,7 +537,7 @@ func TestMonitorPage(t *testing.T) {
 	a.record(ms[2], check.Failed|503)
 	a.record(ms[2], check.Failed|503)
 	a.Engine.Pause(ctx, ws, ms[1].ID, true)
-	a.exec("INSERT INTO certificates VALUES(?,?,?,?,'CN=<b>x</b>','CN=CA','a.example','0f','TLS 1.3','AES',x'abcd','')", ms[4].ID, a.now, a.now-86400, a.now+9*86400+60)
+	a.exec("INSERT INTO certificates VALUES(?,?,?,?,'CN=<b>x</b>','CN=CA','a.example','0f','TLS 1.3','AES',x'abcd','',0,?)", ms[4].ID, a.now, a.now-86400, a.now+9*86400+60, a.now)
 
 	base := fmt.Sprintf("/w/%d/monitors", ws)
 	w := c.get(base)
@@ -621,7 +675,7 @@ func TestDailyPeriodNames(t *testing.T) {
 	const day = t0 - t0%86400
 	ny, _ := time.LoadLocation("America/New_York")
 	s := string(trendChart([]engine.Bucket{{Start: day, End: day + 86400, N: 1}}, nil, engine.Ranges[3], day+86400, ny))
-	if want := time.Unix(day, 0).UTC().Format("2 Jan") + ": no successful"; !strings.Contains(s, want) {
+	if want := "14 Jan 19:00:00–15 Jan 19:00:00 EST · 1 check · no successful"; !strings.Contains(s, want) {
 		t.Errorf("the graph lacks %q", want)
 	}
 }
@@ -793,7 +847,7 @@ func TestAccountPage(t *testing.T) {
 	r.Header.Set("User-Agent", "Mozilla/5.0 (Linux; Android 15) Chrome/140.0 Mobile Safari/537.36")
 	phone.do(r)
 	w := c.get("/account")
-	has(t, w, 200, "Chrome on Android", "(this one)")
+	has(t, w, 200, "Chrome on Android", "(current)")
 	hash := regexp.MustCompile(`name="session" value="(\w+)"`).FindStringSubmatch(w.Body.String())[1]
 	c.post("/account/sessions/revoke", "session", hash)
 	if phone.get("/account").Code != 303 || c.get("/account").Code != 200 {
@@ -876,7 +930,7 @@ func TestMarkup(t *testing.T) {
 			}
 		}
 		for _, x := range regexp.MustCompile(`<svg[^>]*>`).FindAllString(h, -1) {
-			if !strings.Contains(x, "aria-label=") {
+			if !strings.Contains(x, "aria-label=") && !strings.Contains(x, `class="plot" aria-hidden="true"`) {
 				t.Errorf("%s: no text for %s", p, x)
 			}
 		}

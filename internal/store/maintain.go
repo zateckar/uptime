@@ -119,6 +119,7 @@ func verify(ctx context.Context, path string, box *secret.Box) error {
 var secrets = []struct{ purpose, table, column, key, row string }{
 	{"password", "users", "pw", "id", "id"},
 	{"header", "monitor_headers", "value", "monitor_id||'/'||name", "monitor_id||'/'||lower(name)"},
+	{"body", "monitors", "request_body", "id", "id"},
 	{"channel", "channels", "config", "id", "id"},
 	{"meta", "meta", "v", "k", "k"},
 }

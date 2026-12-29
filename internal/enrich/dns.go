@@ -27,7 +27,7 @@ type Enricher struct {
 	Now          func() time.Time
 
 	once sync.Once
-	wake chan struct{}
+	wake [2]chan struct{}
 }
 
 func (e *Enricher) now() int64 {
@@ -37,14 +37,20 @@ func (e *Enricher) now() int64 {
 	return time.Now().Unix()
 }
 
-func (e *Enricher) init() { e.once.Do(func() { e.wake = make(chan struct{}, 2) }) }
+func (e *Enricher) init() {
+	e.once.Do(func() {
+		for i := range e.wake {
+			e.wake[i] = make(chan struct{}, 1)
+		}
+	})
+}
 
 // Wake looks for monitors without details now.
 func (e *Enricher) Wake() {
 	e.init()
-	for range 2 { // one for each loop
+	for _, wake := range e.wake {
 		select {
-		case e.wake <- struct{}{}:
+		case wake <- struct{}{}:
 		default:
 		}
 	}
@@ -54,7 +60,8 @@ func (e *Enricher) Wake() {
 func (e *Enricher) Run(ctx context.Context) error {
 	e.init()
 	var wg sync.WaitGroup
-	for name, refresh := range map[string]func(context.Context) error{"DNS": e.refreshDNS, "domain": e.refreshDomains} {
+	for i, refresh := range []func(context.Context) error{e.refreshDNS, e.refreshDomains} {
+		name := []string{"DNS", "domain"}[i]
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
@@ -65,7 +72,7 @@ func (e *Enricher) Run(ctx context.Context) error {
 				select {
 				case <-ctx.Done():
 					return
-				case <-e.wake:
+				case <-e.wake[i]:
 				case <-time.After(time.Minute):
 				}
 			}
@@ -75,27 +82,9 @@ func (e *Enricher) Run(ctx context.Context) error {
 	return nil
 }
 
-// due lists active monitors matched by a query on m, d and the current time.
-func (e *Enricher) due(ctx context.Context, join string) (out []monitors.Monitor, err error) {
-	rows, err := e.DB.R.QueryContext(ctx, "SELECT m.id,m.url,coalesce(m.domain,'') FROM monitors m "+join+" AND m.deleted IS NULL AND m.paused IS NULL ORDER BY m.id", e.now())
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	for rows.Next() {
-		var m monitors.Monitor
-		if err := rows.Scan(&m.ID, &m.URL, &m.Domain); err != nil {
-			return nil, err
-		}
-		if !m.IsIP() && strings.Contains(m.Host(), ".") {
-			out = append(out, m)
-		}
-	}
-	return out, rows.Err()
-}
-
 func (e *Enricher) refreshDNS(ctx context.Context) error {
-	list, err := e.due(ctx, "LEFT JOIN dns d ON d.monitor_id=m.id WHERE (d.checked IS NULL OR d.checked<=?-3600)")
+	list, err := e.due(ctx, "dns", "LEFT JOIN dns d ON d.monitor_id=m.id",
+		"d.checked IS NULL OR d.checked<=?-CASE WHEN d.error='' THEN 86400 ELSE 300 END")
 	if err != nil {
 		return err
 	}
@@ -107,7 +96,11 @@ func (e *Enricher) refreshDNS(ctx context.Context) error {
 		go func() {
 			defer wg.Done()
 			defer func() { <-limit }()
-			if err := e.DNS(ctx, m); err != nil && ctx.Err() == nil {
+			err := e.DNS(ctx, m.Monitor)
+			if err == nil {
+				err = e.finish(ctx, m, "dns")
+			}
+			if err != nil && ctx.Err() == nil {
 				log.Printf("DNS details of monitor %d were not saved: %v", m.ID, err)
 			}
 		}()
@@ -134,7 +127,7 @@ func (e *Enricher) DNS(ctx context.Context, m monitors.Monitor) error {
 	if dial == nil {
 		dial = (&net.Dialer{}).DialContext
 	}
-	r := &net.Resolver{PreferGo: true, Dial: func(ctx context.Context, network, addr string) (net.Conn, error) {
+	r := &net.Resolver{PreferGo: true, StrictErrors: true, Dial: func(ctx context.Context, network, addr string) (net.Conn, error) {
 		mu.Lock()
 		server = addr
 		mu.Unlock()
@@ -143,13 +136,13 @@ func (e *Enricher) DNS(ctx context.Context, m monitors.Monitor) error {
 
 	name := m.Host() + "." // absolute, so no search domains are tried
 	found := map[string][]string{}
-	failed := map[string]error{}
+	var failed []string
 	note := func(t string, err error, add func()) {
 		var de *net.DNSError
 		if err == nil {
 			add()
 		} else if !errors.As(err, &de) || !de.IsNotFound {
-			failed[t] = err
+			failed = append(failed, t)
 		}
 	}
 	start := time.Now()
@@ -189,6 +182,9 @@ func (e *Enricher) DNS(ctx context.Context, m monitors.Monitor) error {
 		})
 	}
 	msg := ""
+	if len(failed) > 0 {
+		msg = "Lookup failed for " + strings.Join(failed, ", ")
+	}
 	if err != nil {
 		var de *net.DNSError
 		switch {
@@ -204,46 +200,29 @@ func (e *Enricher) DNS(ctx context.Context, m monitors.Monitor) error {
 		return parent
 	}
 
+	mu.Lock()
 	host, _, _ := net.SplitHostPort(server)
-	now := e.now()
-	return e.DB.Tx(context.WithoutCancel(ctx), func(tx *sql.Tx) error {
-		var url, old string
-		if err := tx.QueryRow("SELECT url FROM monitors WHERE id=? AND deleted IS NULL", m.ID).Scan(&url); err == sql.ErrNoRows || err == nil && url != m.URL {
-			return nil // changed meanwhile
-		} else if err != nil {
-			return err
-		}
-		err := tx.QueryRow("SELECT answer FROM dns WHERE monitor_id=?", m.ID).Scan(&old)
-		isNew := err == sql.ErrNoRows
-		if err != nil && !isNew {
-			return err
-		}
-		answer := old
-		if msg == "" {
-			var lines []string
-			for _, t := range recordTypes {
-				if failed[t] != nil { // keep what we knew about this type
-					for _, l := range strings.Split(old, "\n") {
-						if strings.HasPrefix(l, t+" ") {
-							lines = append(lines, l)
-						}
-					}
-					continue
-				}
-				slices.Sort(found[t])
-				for i, v := range found[t] {
-					if i == 30 {
-						break
-					}
-					lines = append(lines, t+" "+v)
-				}
+	mu.Unlock()
+	var lines []string
+	if msg == "" {
+		for _, t := range recordTypes {
+			slices.Sort(found[t])
+			for _, v := range found[t][:min(len(found[t]), 30)] {
+				lines = append(lines, t+" "+v)
 			}
-			answer = strings.Join(lines, "\n")
 		}
-		_, err = tx.Exec(`INSERT INTO dns VALUES(?1,?2,?2,?3,?4,?5,?6) ON CONFLICT DO UPDATE SET checked=?2,ms=?3,resolver=?4,error=?6,answer=?5,
-			changed=CASE WHEN answer=?5 THEN changed ELSE ?2 END`, m.ID, now, took, host, answer, msg)
-		return err
-	})
+	}
+	// Save one complete snapshot. A failed attempt updates only its own
+	// timing and error, even if some of the record lookups succeeded.
+	_, err = e.DB.W.ExecContext(context.WithoutCancel(ctx), `INSERT INTO dns(monitor_id,checked,changed,ms,resolver,answer,error,succeeded)
+		SELECT id,?2,?2,?3,?4,?5,?6,CASE WHEN ?6='' THEN ?2 END FROM monitors
+		WHERE id=?1 AND url=?7 AND deleted IS NULL AND paused IS NULL
+		ON CONFLICT(monitor_id) DO UPDATE SET checked=?2,ms=?3,resolver=?4,error=?6,
+		answer=CASE WHEN ?6='' THEN ?5 ELSE answer END,
+		succeeded=coalesce(excluded.succeeded,succeeded),
+		changed=CASE WHEN ?6='' AND answer<>?5 THEN ?2 ELSE changed END`,
+		m.ID, e.now(), took, host, strings.Join(lines, "\n"), msg, m.URL)
+	return err
 }
 
 // line makes untrusted text safe to store as one line.
@@ -259,18 +238,18 @@ func line(s string) string {
 type Record struct{ Type, Value string }
 
 type DNSInfo struct {
-	Checked, Changed int64
-	Ms               int
-	Resolver, Error  string
-	Records          []Record
+	Checked, Changed, Succeeded int64
+	Ms                          int
+	Resolver, Error             string
+	Records                     []Record
 }
 
 // LoadDNS returns nil when the name has not been looked up yet.
 func LoadDNS(ctx context.Context, db *store.DB, monitor int64) (*DNSInfo, error) {
 	var d DNSInfo
 	var answer string
-	err := db.R.QueryRowContext(ctx, "SELECT checked,changed,ms,resolver,answer,error FROM dns WHERE monitor_id=?", monitor).
-		Scan(&d.Checked, &d.Changed, &d.Ms, &d.Resolver, &answer, &d.Error)
+	err := db.R.QueryRowContext(ctx, "SELECT checked,changed,ms,resolver,answer,error,coalesce(succeeded,0) FROM dns WHERE monitor_id=?", monitor).
+		Scan(&d.Checked, &d.Changed, &d.Ms, &d.Resolver, &answer, &d.Error, &d.Succeeded)
 	if err == sql.ErrNoRows {
 		return nil, nil
 	}

@@ -110,6 +110,12 @@ func Decode(hour int64, b []byte) []Check {
 	return out
 }
 
+// Tail decodes at most the last n complete records of an hour.
+func Tail(hour int64, b []byte, n int) []Check {
+	size := len(b) / Size
+	return Decode(hour, b[(size-min(size, max(0, n)))*Size:])
+}
+
 // PackPhases and UnpackPhases store phases without time and code.
 func PackPhases(p [Phases]uint16) []byte {
 	b := make([]byte, 0, 2*Phases)

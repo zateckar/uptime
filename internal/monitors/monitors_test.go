@@ -163,6 +163,13 @@ func TestWorkspaceBoundaries(t *testing.T) {
 	if err := r.Save(ctx, &m, nil); !errors.Is(err, ErrNotFound) {
 		t.Errorf("used a channel of another workspace: %v", err)
 	}
+	if m.Revision != 1 {
+		t.Fatal("rolled back edit changed the revision")
+	}
+	m.ID, m.Revision = 0, 0
+	if err := r.Save(ctx, &m, nil); !errors.Is(err, ErrNotFound) || m.ID != 0 || m.Revision != 0 {
+		t.Fatal("rolled back insert assigned an ID or revision", m.ID, m.Revision, err)
+	}
 }
 
 func TestEditDuringOutage(t *testing.T) {
@@ -180,8 +187,10 @@ func TestEditDuringOutage(t *testing.T) {
 		"url":     {func(m *Monitor) { m.URL = "https://other.example.com/" }, 0},
 		"expect":  {func(m *Monitor) { m.Expect = "503" }, 0},
 		"header":  {func(m *Monitor) { m.Headers = []Header{{"A", "b"}} }, 0},
+		"body":    {func(m *Monitor) { m.Body = "changed" }, 0},
 	} {
 		m := sample()
+		m.Method = "POST"
 		r.Save(ctx, &m, nil)
 		r.DB.W.Exec("INSERT INTO outages(monitor_id,started,opened,fails,code) VALUES(?,1,1,3,503)", m.ID)
 		tc.edit(&m)
@@ -192,6 +201,39 @@ func TestEditDuringOutage(t *testing.T) {
 			t.Errorf("%s: %d open outages, want %d", name, got, tc.want)
 		}
 		r.DB.W.Exec("DELETE FROM outages")
+	}
+}
+
+func TestEditRefreshTarget(t *testing.T) {
+	r, _ := setup(t)
+	m := sample()
+	if err := r.Save(ctx, &m, nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.DB.W.Exec(`UPDATE monitors SET domain='example.com';
+		INSERT INTO refreshes VALUES(1,'dns',10,1);
+		INSERT INTO dns(monitor_id,checked,changed,ms) VALUES(1,1,1,1);
+		INSERT INTO certificates(monitor_id,seen) VALUES(1,1)`); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		url  string
+		want int
+	}{
+		{"https://shop.example.com/health", 4},
+		{"https://shop.example.com:8443/", 3},
+		{"https://another.example.net/", 0},
+	} {
+		m.URL = tc.url
+		if err := r.Save(ctx, &m, nil); err != nil {
+			t.Fatal(err)
+		}
+		var count int
+		err := r.DB.R.QueryRow(`SELECT (SELECT count(*) FROM dns)+(SELECT count(*) FROM refreshes)+
+			(SELECT count(*) FROM certificates)+(SELECT count(domain) FROM monitors)`).Scan(&count)
+		if err != nil || count != tc.want {
+			t.Fatal(tc.url, count, err)
+		}
 	}
 }
 
@@ -220,7 +262,7 @@ func TestDeleteKeepsHistory(t *testing.T) {
 			t.Errorf("%s: %d rows, want %d", table, n, want)
 		}
 	}
-	if l, _ := r.List(ctx, 1, ""); len(l) != 0 {
+	if l, _ := r.List(ctx, 1, 0); len(l) != 0 {
 		t.Error("a deleted monitor is listed")
 	}
 }

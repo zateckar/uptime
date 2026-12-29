@@ -15,7 +15,8 @@ func FuzzResponse(f *testing.F) {
 	for _, s := range []string{
 		"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok", "HTTP/1.1 200 OK\r\nContent-Length: -1\r\n\r\n", "HTTP/1.1 999 X\r\n\r\n", "HTTP/1.1 000 X\r\n\r\n",
 		"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\nffffffffffffffff\r\n", "HTTP/1.1 302 X\r\nLocation: http://127.0.0.1/\r\n\r\n",
-		"HTTP/1.1 302 X\r\nLocation: http://[::ffff:127.0.0.1]:99999/\r\n\r\n", "HTTP/1.1 302 X\r\nLocation: file:///etc/passwd\r\n\r\n", "HTTP/1.1 302 X\r\nLocation: //a@b\\c/%zz\r\n\r\n",
+		"HTTP/1.1 302 X\r\nLocation: http://[::ffff:127.0.0.1]:99999/\r\n\r\n", "HTTP/1.1 302 X\r\nLocation: http://[::dfff:127.0.0.1]:99999/\r\n\r\n",
+		"HTTP/1.1 302 X\r\nLocation: file:///etc/passwd\r\n\r\n", "HTTP/1.1 302 X\r\nLocation: //a@b\\c/%zz\r\n\r\n",
 		"HTTP/1.1 100 Continue\r\n\r\nHTTP/1.1 101 Switching\r\nUpgrade: x\r\nConnection: upgrade\r\n\r\n", "HTTP/1.1 200 OK\r\nContent-Encoding: gzip\r\n\r\n\x1f\x8b\x08", "\x00\xff", "PRI * HTTP/2.0\r\n\r\n",
 	} {
 		f.Add([]byte(s))

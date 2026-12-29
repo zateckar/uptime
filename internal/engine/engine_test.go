@@ -6,6 +6,7 @@ import (
 	"database/sql"
 	"os"
 	"path/filepath"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -24,13 +25,13 @@ const t0 = 1_800_000_000 - 1_800_000_000%86400 // midnight UTC
 
 type fixture struct {
 	*Engine
-	t    *testing.T
+	t    testing.TB
 	path string
 	now  int64
 	m    monitors.Monitor
 }
 
-func open(t *testing.T, path string) *store.DB {
+func open(t testing.TB, path string) *store.DB {
 	t.Helper()
 	box, _ := secret.New(bytes.Repeat([]byte{1}, 32))
 	db, err := store.Open(path, box)
@@ -47,7 +48,7 @@ func (f *fixture) attach(db *store.DB) {
 	f.Engine = &Engine{DB: db, Repo: &monitors.Repo{DB: db, Box: box, Now: clock}, Trends: &Trends{db}, Now: clock}
 }
 
-func setup(t *testing.T) *fixture {
+func setup(t testing.TB) *fixture {
 	f := &fixture{t: t, path: filepath.Join(t.TempDir(), "x.db"), now: t0}
 	f.attach(open(t, f.path))
 	f.exec("INSERT INTO workspaces VALUES(1,'A',0); INSERT INTO channels(id,workspace_id,kind,name) VALUES(1,1,1,'a'),(2,1,2,'b')")
@@ -87,6 +88,55 @@ func (f *fixture) record(code uint16) {
 }
 
 const bad = check.Failed | 503
+
+func (f *fixture) last() ([]check.Check, error) {
+	recent, err := f.Trends.LastBatch(ctx, []int64{f.m.ID}, 30, f.now)
+	return recent[f.m.ID], err
+}
+
+// Compare the batched read with decoding all blocks, including cases with
+// gaps, a selected subset, partial trailing records and a split at midnight.
+func FuzzHistory(f *testing.F) {
+	fix := setup(f)
+	fix.exec("INSERT INTO workspaces VALUES(2,'Other',0)")
+	for i := 2; i <= 3; i++ {
+		m := fix.m
+		m.ID, m.Workspace, m.Channels = 0, int64(i-1), nil
+		if err := fix.Repo.Save(ctx, &m, nil); err != nil {
+			f.Fatal(err)
+		}
+	}
+	f.Add([]byte{1, 2, 40, 0, 1, 2, 0, 0, 0}, uint8(30))
+	f.Add([]byte{0, 1, 10, 5, 0, 1, 11, 0, 2, 7, 0, 0}, uint8(12))
+	f.Fuzz(func(t *testing.T, counts []byte, n uint8) {
+		fix.t = t
+		fix.exec("DELETE FROM recent")
+		want := map[int64][]check.Check{}
+		for i, k := range counts[:min(36, len(counts))] {
+			id, h := int64(1+i%3), int64(t0/3600-11+i/3)
+			if k == 0 {
+				continue
+			}
+			var data []byte
+			for j := 0; j < int(k%61); j++ {
+				data = (check.Check{At: h*3600 + int64(j)*60, Code: uint16(200 + id)}).Append(data)
+			}
+			data = append(data, make([]byte, k%check.Size)...)
+			fix.exec("INSERT INTO recent VALUES(?,?,?)", id, h, data)
+			want[id] = append(want[id], check.Decode(h, data)...)
+		}
+		got, err := fix.Trends.LastBatch(ctx, []int64{1, 2}, int(n), t0+1800)
+		if err != nil || len(got[3]) != 0 {
+			t.Fatal(err)
+		}
+		for _, id := range []int64{1, 2} {
+			all := want[id]
+			if !slices.Equal(got[id], all[max(0, len(all)-int(n)):]) {
+				t.Fatalf("history mismatch for monitor %d", id)
+			}
+		}
+	})
+}
 
 func TestThresholdAndRecovery(t *testing.T) {
 	f := setup(t)
@@ -130,7 +180,7 @@ func TestAtomic(t *testing.T) {
 	if err := f.Record(ctx, f.m, f.result(bad)); err == nil {
 		t.Fatal("no error")
 	}
-	cs, _ := f.Trends.Last(ctx, f.m.ID, 30)
+	cs, _ := f.last()
 	if len(cs) != 2 || f.count("outages WHERE opened IS NOT NULL OR fails<>2") != 0 {
 		t.Error("part of a failed transaction was kept")
 	}
@@ -234,7 +284,7 @@ func TestPauseDuringOutage(t *testing.T) {
 		t.Error("pausing should end the outage quietly and keep the pending alert")
 	}
 	f.record(bad)
-	if cs, _ := f.Trends.Last(ctx, f.m.ID, 30); len(cs) != 3 {
+	if cs, _ := f.last(); len(cs) != 3 {
 		t.Error("a result was recorded for a paused monitor")
 	}
 	if err := f.Pause(ctx, 2, f.m.ID, false); err != monitors.ErrNotFound {
@@ -255,6 +305,14 @@ func TestStaleResult(t *testing.T) {
 	f.record(bad) // still the old settings
 	if f.count("outages") != 0 || f.count("recent") != 0 {
 		t.Error("a result of the old settings was recorded")
+	}
+	n.URL = f.m.URL
+	if err := f.Repo.Save(ctx, &n, nil); err != nil {
+		t.Fatal(err)
+	}
+	f.record(bad) // same settings, but from before both edits
+	if f.count("recent") != 0 {
+		t.Fatal("an old result survived a change and revert")
 	}
 	f.m = n
 	n.Headers = []monitors.Header{{Name: "Authorization", Value: "new"}}
@@ -375,6 +433,42 @@ func TestUnfinishedBucket(t *testing.T) {
 	}
 }
 
+func TestFirstCheckSurvivesRollup(t *testing.T) {
+	f := setup(t)
+	const first = t0 + 19*3600 + 37
+	fill(f, first, first+600, 60)
+	for _, now := range []int64{first + 600, first + 2*86400} {
+		if err := f.Trends.Roll(ctx, now); err != nil {
+			t.Fatal(err)
+		}
+		if now > first+86400 && f.count("recent") != 0 {
+			t.Fatal("expected only stored summaries")
+		}
+		for _, rg := range Ranges {
+			if first < now-rg.Span {
+				continue
+			}
+			bs, err := f.Trends.Buckets(ctx, f.m.ID, rg, now)
+			if err != nil {
+				t.Fatal(err)
+			}
+			n := 0
+			for _, b := range bs {
+				if b.N == 0 {
+					continue
+				}
+				if n == 0 && (b.Start != first || b.End != (first/rg.Step+1)*rg.Step) {
+					t.Fatalf("%s: %+v", rg.Name, b)
+				}
+				n += b.N
+			}
+			if n != 10 {
+				t.Fatalf("%s: got %d checks", rg.Name, n)
+			}
+		}
+	}
+}
+
 func TestRetention(t *testing.T) {
 	f := setup(t)
 	now := int64(t0 + 200*86400)
@@ -406,7 +500,7 @@ func TestStorageBudget(t *testing.T) {
 	const n = 100
 	err := f.DB.Tx(ctx, func(tx *sql.Tx) error {
 		for i := 2; i <= n; i++ {
-			if _, err := tx.Exec("INSERT INTO monitors SELECT ?,workspace_id,name,url,method,every,timeout,expect,keyword,redirects,threshold,cert_days,domain,created,paused,deleted FROM monitors WHERE id=1", i); err != nil {
+			if _, err := tx.Exec("INSERT INTO monitors SELECT ?,workspace_id,name,url,method,every,timeout,expect,keyword,redirects,threshold,cert_days,domain,created,paused,deleted,first_check,NULL,revision FROM monitors WHERE id=1", i); err != nil {
 				return err
 			}
 		}
@@ -504,7 +598,7 @@ func TestScheduler(t *testing.T) {
 	if peak.Load() != 1 {
 		t.Errorf("%d parallel checks of one monitor", peak.Load())
 	}
-	if cs, _ := f.Trends.Last(ctx, f.m.ID, 30); len(cs) != 2 {
+	if cs, _ := f.last(); len(cs) != 2 {
 		t.Errorf("%d results, want 2: a check cut off by shutdown is not a result", len(cs))
 	}
 }

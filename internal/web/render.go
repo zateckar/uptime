@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"embed"
 	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"html/template"
 	"io/fs"
@@ -13,6 +14,7 @@ import (
 	"net/http"
 	"path"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -58,22 +60,23 @@ func (f field) Describes() string {
 }
 
 type page struct {
-	Title   string
-	User    ctxUser
-	Tab     string
-	Window  bool // a small centred window instead of a full page
-	Flash   string
-	FlashOK bool
-	Foot    []string
-	Updated string
-	CSS, JS string
-	D       any
+	Title         string
+	User          ctxUser
+	Tab           string
+	Window        bool // a small centred window instead of a full page
+	Flash         string
+	FlashOK       bool
+	Foot          []string
+	Updated       string
+	CSS, JS, Icon string
+	D             any
 }
 
 var (
-	assets = map[string][]byte{}
-	hashes = map[string]string{}
-	pages  = map[string]*template.Template{}
+	assets     = map[string][]byte{}
+	compressed = map[string][]byte{}
+	hashes     = map[string]string{}
+	pages      = map[string]*template.Template{}
 )
 
 func init() {
@@ -85,6 +88,9 @@ func init() {
 		b, _ := files.ReadFile("static/" + f.Name())
 		h := sha256.Sum256(b)
 		assets[f.Name()], hashes[f.Name()] = b, hex.EncodeToString(h[:8])
+		if len(b) > 1000 {
+			compressed[f.Name()] = gzipBytes(b)
+		}
 	}
 	base := template.Must(template.ParseFS(files, "templates/base.html"))
 	list, _ = fs.ReadDir(files, "templates")
@@ -108,26 +114,38 @@ func static(w http.ResponseWriter, r *http.Request) {
 	if r.URL.RawQuery == hashes[name] {
 		w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
 	}
-	send(w, r, http.StatusOK, b)
-}
-
-// send compresses the response when the browser supports it.
-func send(w http.ResponseWriter, r *http.Request, status int, b []byte) {
 	w.Header().Add("Vary", "Accept-Encoding")
-	if len(b) > 1000 && strings.Contains(r.Header.Get("Accept-Encoding"), "gzip") {
+	if zipped := compressed[name]; zipped != nil && acceptsGzip(r) {
 		w.Header().Set("Content-Encoding", "gzip")
-		w.WriteHeader(status)
-		z := gzip.NewWriter(w)
-		z.Write(b)
-		z.Close()
-		return
+		b = zipped
 	}
-	w.WriteHeader(status)
 	w.Write(b)
 }
 
+var compressors = sync.Pool{New: func() any { return gzip.NewWriter(nil) }}
+
+func gzipBytes(data []byte) []byte {
+	var out bytes.Buffer
+	z := compressors.Get().(*gzip.Writer)
+	z.Reset(&out)
+	z.Write(data)
+	z.Close()
+	z.Reset(nil)
+	compressors.Put(z)
+	return out.Bytes()
+}
+
+func acceptsGzip(r *http.Request) bool {
+	for _, encoding := range strings.Split(r.Header.Get("Accept-Encoding"), ",") {
+		if strings.EqualFold(strings.TrimSpace(encoding), "gzip") {
+			return true
+		}
+	}
+	return false
+}
+
 func (s *Server) render(w http.ResponseWriter, r *http.Request, status int, name string, p page) error {
-	p.CSS, p.JS = asset("app.css"), asset("app.js")
+	p.CSS, p.JS, p.Icon = asset("app.css"), asset("app.js"), asset("icon.svg")
 	if p.Flash == "" {
 		p.Flash, p.FlashOK = s.takeFlash(w, r)
 	}
@@ -135,11 +153,66 @@ func (s *Server) render(w http.ResponseWriter, r *http.Request, status int, name
 		p.Updated = s.now().In(p.User.Location()).Format("15:04")
 	}
 	var b bytes.Buffer
-	if err := pages[name].ExecuteTemplate(&b, "base", p); err != nil {
+	if key := r.Header.Get("X-Live"); key != "" && r.Method == "GET" && (name == "monitors" || name == "incidents") {
+		if err := renderLive(&b, w.Header(), pages[name], key, p); err != nil {
+			return err
+		}
+		if b.Len() == 0 {
+			status = http.StatusNoContent
+		}
+	} else if err := pages[name].ExecuteTemplate(&b, "base", p); err != nil {
 		return err
 	}
-	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	send(w, r, status, b.Bytes())
+	h := w.Header()
+	h.Set("Content-Type", "text/html; charset=utf-8")
+	h.Add("Vary", "Accept-Encoding")
+	data := b.Bytes()
+	if len(data) > 1000 && acceptsGzip(r) {
+		data = gzipBytes(data)
+		h.Set("Content-Encoding", "gzip")
+	}
+	if r.Method == "GET" && p.User.ID != 0 && !p.User.started.IsZero() {
+		h.Set("Server-Timing", fmt.Sprintf("app;dur=%.2f", float64(time.Since(p.User.started))/float64(time.Millisecond)))
+	}
+	w.WriteHeader(status)
+	w.Write(data)
+	return nil
+}
+
+// Only send fragments that differ from this tab's last refresh. No user
+// data or rendered pages are cached on the server. Normal links still work.
+func renderLive(b *bytes.Buffer, h http.Header, t *template.Template, key string, p page) error {
+	prior := strings.SplitN(key, ",", 3)
+	var versions []string
+	for _, name := range []string{"detail", "tiles", "foot"} {
+		if t.Lookup(name) == nil {
+			continue
+		}
+		data, input := p.D, p.D
+		if name == "foot" {
+			data, input = p, []any{p.Foot, p.Updated}
+		} else if d, ok := p.D.(monitorData); ok {
+			input = d.liveInputs(name, p.User.TZ)
+		}
+		// Compare the data before running templates or drawing any SVG.
+		raw, err := json.Marshal(input)
+		if err != nil {
+			return err
+		}
+		sum := sha256.Sum256(raw)
+		version := hex.EncodeToString(sum[:8])
+		i := len(versions)
+		versions = append(versions, version)
+		if i >= len(prior) || version != prior[i] {
+			if err := t.ExecuteTemplate(b, name, data); err != nil {
+				return err
+			}
+		}
+		if key == "switch" {
+			break
+		}
+	}
+	h.Set("X-Live", strings.Join(versions, ","))
 	return nil
 }
 

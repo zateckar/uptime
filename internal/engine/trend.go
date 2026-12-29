@@ -4,6 +4,7 @@ package engine
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 
 	"monitor/internal/check"
@@ -80,6 +81,11 @@ func (t *Trends) Append(ctx context.Context, tx *sql.Tx, monitor int64, c check.
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return err
 	}
+	if len(b) == 0 {
+		if _, err := tx.ExecContext(ctx, "UPDATE monitors SET first_check=? WHERE id=? AND first_check IS NULL", c.At, monitor); err != nil {
+			return err
+		}
+	}
 	_, err = tx.ExecContext(ctx, "INSERT INTO recent VALUES(?1,?2,?3) ON CONFLICT DO UPDATE SET checks=?3", monitor, c.At/3600, c.Append(b))
 	return err
 }
@@ -92,14 +98,14 @@ func newest(ctx context.Context, tx *sql.Tx, monitor int64) (int64, error) {
 	if errors.Is(err, sql.ErrNoRows) {
 		return 0, nil
 	}
-	if cs := check.Decode(h, b); len(cs) > 0 {
+	if cs := check.Tail(h, b, 1); len(cs) > 0 {
 		return cs[len(cs)-1].At, err
 	}
 	return 0, err
 }
 
-func recent(ctx context.Context, q queryer, monitor, from int64) (out []check.Check, err error) {
-	rows, err := q.QueryContext(ctx, "SELECT hour,checks FROM recent WHERE monitor_id=? AND hour>=? ORDER BY hour", monitor, from/3600)
+func recent(ctx context.Context, q queryer, monitor, from, until int64) (out []check.Check, err error) {
+	rows, err := q.QueryContext(ctx, "SELECT hour,checks FROM recent WHERE monitor_id=? AND hour>=? AND hour<? ORDER BY hour", monitor, from/3600, until/3600)
 	if err != nil {
 		return nil, err
 	}
@@ -115,23 +121,44 @@ func recent(ctx context.Context, q queryer, monitor, from int64) (out []check.Ch
 	return out, rows.Err()
 }
 
-// Last returns the newest n checks, oldest first.
-func (t *Trends) Last(ctx context.Context, monitor int64, n int) ([]check.Check, error) {
-	rows, err := t.DB.R.QueryContext(ctx, "SELECT hour,checks FROM recent WHERE monitor_id=? ORDER BY hour DESC", monitor)
-	if err != nil {
+// LastBatch reads the newest checks per monitor, oldest first. Only sparse
+// histories need a second query for blocks older than the previous hour.
+func (t *Trends) LastBatch(ctx context.Context, ids []int64, n int, now int64) (map[int64][]check.Check, error) {
+	out := make(map[int64][]check.Check, len(ids))
+	read := func(ids []int64, op string) error {
+		if len(ids) == 0 {
+			return nil
+		}
+		keys, _ := json.Marshal(ids)
+		rows, err := t.DB.R.QueryContext(ctx, `SELECT monitor_id,hour,checks FROM recent
+            WHERE monitor_id IN (SELECT value FROM json_each(?)) AND hour `+op+` ?
+            ORDER BY monitor_id DESC, hour DESC`, string(keys), now/3600-1)
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var id, h int64
+			var b sql.RawBytes
+			if err := rows.Scan(&id, &h, &b); err != nil {
+				return err
+			}
+			if remaining := n - len(out[id]); remaining > 0 {
+				out[id] = append(check.Tail(h, b, remaining), out[id]...)
+			}
+		}
+		return rows.Err()
+	}
+	if err := read(ids, ">="); err != nil {
 		return nil, err
 	}
-	defer rows.Close()
-	var out []check.Check
-	for len(out) < n && rows.Next() {
-		var h int64
-		var b []byte
-		if err := rows.Scan(&h, &b); err != nil {
-			return nil, err
+	var sparse []int64
+	for _, id := range ids {
+		if len(out[id]) < n {
+			sparse = append(sparse, id)
 		}
-		out = append(check.Decode(h, b), out...)
 	}
-	return out[max(len(out)-n, 0):], rows.Err()
+	return out, read(sparse, "<")
 }
 
 func summarise(start, step int64, cs []check.Check) Bucket {
@@ -182,18 +209,30 @@ func (t *Trends) Buckets(ctx context.Context, monitor int64, r Range, now int64)
 			return nil, err
 		}
 	}
-	cs, err := recent(ctx, t.DB.R, monitor, max(first, now-keepRecent-3600))
+	// Only read raw checks for periods that have not yet been rolled up.
+	rawFrom := max(first, now-keepRecent-3600)
+	for at := range saved {
+		rawFrom = max(rawFrom, at+r.Step)
+	}
+	cs, err := recent(ctx, t.DB.R, monitor, rawFrom, now+3600)
 	if err != nil {
+		return nil, err
+	}
+	var since int64
+	if err := t.DB.R.QueryRowContext(ctx, "SELECT coalesce(first_check,created) FROM monitors WHERE id=?", monitor).Scan(&since); err != nil {
 		return nil, err
 	}
 	live := group(cs, r.Step)
 	var out []Bucket
 	for s := first; s <= now; s += r.Step {
-		if b, ok := saved[s]; ok {
-			out = append(out, b)
-		} else {
-			out = append(out, summarise(s, r.Step, live[s]))
+		b, ok := saved[s]
+		if !ok {
+			b = summarise(s, r.Step, live[s])
 		}
+		if b.N > 0 && since > b.Start && since < b.End {
+			b.Start = since
+		}
+		out = append(out, b)
 	}
 	return out, nil
 }
@@ -247,19 +286,22 @@ func (t *Trends) Roll(ctx context.Context, now int64) error {
 }
 
 func roll(ctx context.Context, tx *sql.Tx, id, now int64) error {
-	cs, err := recent(ctx, tx, id, 0)
-	if err != nil {
-		return err
-	}
 	for _, r := range Ranges[1:] {
-		var saved int64
-		if err := tx.QueryRow("SELECT coalesce(max(at),-1) FROM trend WHERE monitor_id=? AND tier=?", id, r.Tier).Scan(&saved); err != nil {
+		// Every rollup step is an integer number of hours. Exclude both
+		// saved periods and the unsettled one before reading packed checks.
+		end := (now - settle) / r.Step * r.Step
+		var from int64
+		if err := tx.QueryRowContext(ctx, "SELECT coalesce(max(at)+?,0) FROM trend WHERE monitor_id=? AND tier=?", r.Step, id, r.Tier).Scan(&from); err != nil {
+			return err
+		}
+		if from >= end {
+			continue
+		}
+		cs, err := recent(ctx, tx, id, from, end)
+		if err != nil {
 			return err
 		}
 		for start, g := range group(cs, r.Step) {
-			if start <= saved || start+r.Step+settle > now {
-				continue
-			}
 			b := summarise(start, r.Step, g)
 			var p []byte
 			if b.P95 != nil {
@@ -270,6 +312,6 @@ func roll(ctx context.Context, tx *sql.Tx, id, now int64) error {
 			}
 		}
 	}
-	_, err = tx.Exec("DELETE FROM recent WHERE monitor_id=? AND (hour+1)*3600<=?", id, now-keepRecent)
+	_, err := tx.Exec("DELETE FROM recent WHERE monitor_id=? AND hour<?", id, (now-keepRecent)/3600)
 	return err
 }

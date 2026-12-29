@@ -12,13 +12,17 @@ import (
 
 	"github.com/mattn/go-sqlite3"
 
+	"monitor/internal/check"
 	"monitor/internal/secret"
 )
 
 //go:embed schema.sql
 var schema string
 
-const version = 1
+//go:embed v2.sql
+var v2 string
+
+const version = 5
 
 var ErrWrongKey = errors.New("the encryption key does not match this database. Use the key it was created with")
 
@@ -55,7 +59,7 @@ func Open(path string, box *secret.Box) (*DB, error) {
 		w.Close()
 		return nil, err
 	}
-	if d.R, err = open(path, "&mode=ro", 8); err != nil {
+	if d.R, err = open(path, "&mode=ro&_stmt_cache_size=64", 8); err != nil {
 		w.Close()
 		return nil, err
 	}
@@ -81,8 +85,6 @@ func (d *DB) init(box *secret.Box) error {
 			if _, err := tx.Exec("INSERT INTO meta VALUES('key_check', ?)", box.Seal("meta", "key_check", []byte("ok"))); err != nil {
 				return err
 			}
-			_, err := tx.Exec(fmt.Sprintf("PRAGMA user_version=%d", version))
-			return err
 		}
 		var sealed []byte
 		if err := tx.QueryRow("SELECT v FROM meta WHERE k='key_check'").Scan(&sealed); err != nil {
@@ -91,8 +93,66 @@ func (d *DB) init(box *secret.Box) error {
 		if _, err := box.Open("meta", "key_check", sealed); err != nil {
 			return ErrWrongKey
 		}
+		if v < 2 {
+			if _, err := tx.Exec(v2); err != nil {
+				return fmt.Errorf("upgrade to schema 2: %w", err)
+			}
+		}
+		if v < 3 {
+			if err := addFirstCheck(tx); err != nil {
+				return fmt.Errorf("upgrade to schema 3: %w", err)
+			}
+		}
+		if v < 4 {
+			if _, err := tx.Exec("ALTER TABLE monitors ADD COLUMN request_body BLOB"); err != nil {
+				return fmt.Errorf("upgrade to schema 4: %w", err)
+			}
+		}
+		if v < 5 {
+			if _, err := tx.Exec("ALTER TABLE monitors ADD COLUMN revision INTEGER NOT NULL DEFAULT 1; PRAGMA user_version=5"); err != nil {
+				return fmt.Errorf("upgrade to schema 5: %w", err)
+			}
+		}
 		return nil
 	})
+}
+
+// Keep one start time per monitor, independent of how long raw checks survive.
+// Old rollups have no sample timestamps. Fall back to creation for those
+// monitors unless the first hour of history is still available.
+func addFirstCheck(tx *sql.Tx) error {
+	if _, err := tx.Exec(`ALTER TABLE monitors ADD COLUMN first_check INT;
+		UPDATE monitors SET first_check=created WHERE EXISTS
+		(SELECT 1 FROM trend WHERE monitor_id=monitors.id)`); err != nil {
+		return err
+	}
+	rows, err := tx.Query(`SELECT m.id,r.hour,r.checks FROM monitors m JOIN recent r ON r.monitor_id=m.id
+		WHERE r.hour=(SELECT min(hour) FROM recent WHERE monitor_id=m.id)
+		AND (m.first_check IS NULL OR m.created>=r.hour*3600)`)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	first := map[int64]int64{}
+	for rows.Next() {
+		var id, h int64
+		var b []byte
+		if err := rows.Scan(&id, &h, &b); err != nil {
+			return err
+		}
+		if cs := check.Decode(h, b); len(cs) > 0 {
+			first[id] = cs[0].At
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	for id, at := range first {
+		if _, err := tx.Exec("UPDATE monitors SET first_check=? WHERE id=?", at, id); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // Tx runs f in a write transaction. The transaction commits if f returns nil.

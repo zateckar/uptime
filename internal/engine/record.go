@@ -81,28 +81,21 @@ func (e *Engine) now() time.Time {
 func (e *Engine) Record(ctx context.Context, m monitors.Monitor, r probe.Result) error {
 	alerts := false
 	err := e.DB.Tx(ctx, func(tx *sql.Tx) error {
-		cur, err := e.Repo.ActiveTx(ctx, tx, m.ID)
-		if errors.Is(err, monitors.ErrNotFound) || err == nil && !cur.SameTarget(m) {
-			return nil
-		}
-		if err != nil {
+		// The check already holds the settings. Revalidate under the writer
+		// lock without loading (and decrypting) them a second time.
+		var current bool
+		if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM monitors WHERE id=? AND workspace_id=? AND revision=?
+            AND deleted IS NULL AND paused IS NULL)`, m.ID, m.Workspace, m.Revision).Scan(&current); err != nil || !current {
 			return err
 		}
-		last, err := newest(ctx, tx, m.ID)
+		a, err := e.outage(ctx, tx, m, r.Check)
 		if err != nil {
-			return err
-		}
-		if err := endUnwatched(tx, cur, last, r.Check.At); err != nil {
 			return err
 		}
 		if err := e.Trends.Append(ctx, tx, m.ID, r.Check); err != nil {
 			return err
 		}
-		a, err := e.outage(tx, cur, r.Check)
-		if err != nil {
-			return err
-		}
-		b, err := enrich.SaveCert(tx, cur, r.Cert, e.now().Unix())
+		b, err := enrich.SaveCert(tx, m, r.Cert, e.now().Unix())
 		alerts = a || b
 		return err
 	})
@@ -112,30 +105,29 @@ func (e *Engine) Record(ctx context.Context, m monitors.Monitor, r probe.Result)
 	return err
 }
 
-// endUnwatched ends an outage that never became an incident if no checks ran
-// for a while since, because the app was off. Nobody knows what happened then,
-// so failures from before and after are not added up.
-func endUnwatched(tx *sql.Tx, m monitors.Monitor, last, at int64) error {
-	o, err := scanOutage(tx.QueryRow(outageSQL+" WHERE monitor_id=? AND ended IS NULL AND opened IS NULL", m.ID))
-	if errors.Is(err, sql.ErrNoRows) {
-		return nil
-	}
-	if err != nil {
-		return err
-	}
-	if last < o.Started { // that check has expired
-		last = o.Started + int64(o.Fails-1)*int64(m.Every)
-	}
-	if at-last <= missed(m.Every) {
-		return nil
-	}
-	_, err = tx.Exec("UPDATE outages SET ended=? WHERE id=?", last+int64(m.Every), o.ID)
-	return err
-}
-
-func (e *Engine) outage(tx *sql.Tx, m monitors.Monitor, c check.Check) (alerts bool, err error) {
+func (e *Engine) outage(ctx context.Context, tx *sql.Tx, m monitors.Monitor, c check.Check) (alerts bool, err error) {
 	o, err := scanOutage(tx.QueryRow(outageSQL+" WHERE monitor_id=? AND ended IS NULL", m.ID))
-	if errors.Is(err, sql.ErrNoRows) {
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return false, err
+	}
+	// Only an unconfirmed failure needs the previous timestamp. Do not
+	// combine failures across a long gap when nobody was watching.
+	if o.ID != 0 && o.Opened == 0 {
+		last, err := newest(ctx, tx, m.ID)
+		if err != nil {
+			return false, err
+		}
+		if last < o.Started {
+			last = o.Started + int64(o.Fails-1)*int64(m.Every)
+		}
+		if c.At-last > missed(m.Every) {
+			if _, err := tx.Exec("UPDATE outages SET ended=? WHERE id=?", last+int64(m.Every), o.ID); err != nil {
+				return false, err
+			}
+			o = Outage{}
+		}
+	}
+	if o.ID == 0 {
 		if c.OK() {
 			return false, nil
 		}
@@ -144,8 +136,6 @@ func (e *Engine) outage(tx *sql.Tx, m monitors.Monitor, c check.Check) (alerts b
 			return false, err
 		}
 		o.ID, _ = res.LastInsertId()
-	} else if err != nil {
-		return false, err
 	}
 
 	now := e.now().Unix()

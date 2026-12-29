@@ -14,7 +14,8 @@ import (
 
 // Certificate is the stored state of a monitor's certificate.
 type Certificate struct {
-	Seen, NotBefore, NotAfter                        int64
+	Seen, Verified, NotBefore, NotAfter              int64
+	Missed                                           bool
 	Subject, Issuer, Serial, Protocol, Cipher, Error string
 	SANs                                             []string
 	Fingerprint                                      []byte
@@ -24,18 +25,29 @@ type Certificate struct {
 // channel is warned once per certificate. It reports whether alerts were added.
 func SaveCert(tx *sql.Tx, m monitors.Monitor, c *probe.Cert, now int64) (bool, error) {
 	if c == nil {
-		return false, nil // the connection failed earlier, or the monitor uses HTTP
-	}
-	var fp []byte
-	var seen int64
-	var msg string
-	err := tx.QueryRow("SELECT fingerprint,seen,error FROM certificates WHERE monitor_id=?", m.ID).Scan(&fp, &seen, &msg)
-	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		if !m.HTTPS() {
+			return false, nil
+		}
+		_, err := tx.Exec("UPDATE certificates SET missed=1 WHERE monitor_id=? AND missed=0", m.ID)
 		return false, err
 	}
-	if string(fp) != string(c.Fingerprint[:]) || msg != c.Error || now-seen >= 86400 {
-		_, err := tx.Exec("INSERT OR REPLACE INTO certificates VALUES(?,?,?,?,?,?,?,?,?,?,?,?)", m.ID, now, c.NotBefore.Unix(), c.NotAfter.Unix(),
-			c.Subject, c.Issuer, strings.Join(c.SANs, "\n"), c.Serial, c.Protocol, c.Cipher, c.Fingerprint[:], c.Error)
+	// A check can receive a new, invalid certificate, or fail HTTP after
+	// verifying TLS. Track observation and successful verification separately.
+	// A matching fingerprint identifies the same immutable certificate.
+	// Refresh the observation and connection fields on every check.
+	res, err := tx.Exec(`UPDATE certificates SET seen=?1,protocol=?2,cipher=?3,error=?4,missed=0,
+        verified=CASE WHEN ?4='' THEN ?1 ELSE verified END
+        WHERE monitor_id=?5 AND fingerprint=?6 AND not_after=?7`, now, c.Protocol, c.Cipher, c.Error, m.ID, c.Fingerprint[:], c.NotAfter.Unix())
+	if err != nil {
+		return false, err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		_, err = tx.Exec(`INSERT INTO certificates(monitor_id,seen,not_before,not_after,subject,issuer,sans,serial,protocol,cipher,fingerprint,error,verified)
+		VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,CASE WHEN ?12='' THEN ?2 END)
+		ON CONFLICT(monitor_id) DO UPDATE SET seen=?2,not_before=?3,not_after=?4,subject=?5,issuer=?6,sans=?7,
+		serial=?8,protocol=?9,cipher=?10,fingerprint=?11,error=?12,missed=0,verified=coalesce(excluded.verified,verified)`,
+			m.ID, now, c.NotBefore.Unix(), c.NotAfter.Unix(), c.Subject, c.Issuer, strings.Join(c.SANs, "\n"),
+			c.Serial, c.Protocol, c.Cipher, c.Fingerprint[:], c.Error)
 		if err != nil {
 			return false, err
 		}
@@ -44,7 +56,7 @@ func SaveCert(tx *sql.Tx, m monitors.Monitor, c *probe.Cert, now int64) (bool, e
 	if c.Error != "" || end <= now || end-now > int64(m.CertDays)*86400 {
 		return false, nil
 	}
-	res, err := tx.Exec(`INSERT OR IGNORE INTO alerts(monitor_id,channel_id,kind,created,next_at,fingerprint,cert_end)
+	res, err = tx.Exec(`INSERT OR IGNORE INTO alerts(monitor_id,channel_id,kind,created,next_at,fingerprint,cert_end)
 		SELECT monitor_id,channel_id,3,?,?,?,? FROM monitor_channels WHERE monitor_id=?`, now, now, c.Fingerprint[:], end, m.ID)
 	if err != nil {
 		return false, err
@@ -57,8 +69,8 @@ func SaveCert(tx *sql.Tx, m monitors.Monitor, c *probe.Cert, now int64) (bool, e
 func LoadCert(ctx context.Context, db *store.DB, monitor int64) (*Certificate, error) {
 	var c Certificate
 	var sans string
-	err := db.R.QueryRowContext(ctx, "SELECT seen,not_before,not_after,subject,issuer,sans,serial,protocol,cipher,fingerprint,error FROM certificates WHERE monitor_id=?", monitor).
-		Scan(&c.Seen, &c.NotBefore, &c.NotAfter, &c.Subject, &c.Issuer, &sans, &c.Serial, &c.Protocol, &c.Cipher, &c.Fingerprint, &c.Error)
+	err := db.R.QueryRowContext(ctx, "SELECT seen,not_before,not_after,subject,issuer,sans,serial,protocol,cipher,fingerprint,error,missed,coalesce(verified,0) FROM certificates WHERE monitor_id=?", monitor).
+		Scan(&c.Seen, &c.NotBefore, &c.NotAfter, &c.Subject, &c.Issuer, &sans, &c.Serial, &c.Protocol, &c.Cipher, &c.Fingerprint, &c.Error, &c.Missed, &c.Verified)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}

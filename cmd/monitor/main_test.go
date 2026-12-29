@@ -77,6 +77,7 @@ func seed(t *testing.T, path string) {
 	}
 	m := monitors.Defaults()
 	m.Workspace, m.Name, m.URL, m.Headers = 1, "Shop", "https://x.example/", []monitors.Header{{Name: "X-Key", Value: "v1"}}
+	m.Method, m.Body = "POST", "payload-v1"
 	c := alert.Channel{Workspace: 1, Kind: alert.Slack, Name: "Ops", Config: alert.Config{URL: "https://hooks.slack.com/x"}}
 	if err := errors.Join((&monitors.Repo{DB: db, Box: box(key1)}).Save(ctx, &m, nil), (&alert.Channels{DB: db, Box: box(key1)}).Save(ctx, &c)); err != nil {
 		t.Fatal(err)
@@ -96,7 +97,7 @@ func readable(path string, key []byte) error {
 	if err := errors.Join(err1, err2, err3); err != nil {
 		return err
 	}
-	if m.Headers[0].Value != "v1" || c.URL != "https://hooks.slack.com/x" {
+	if m.Headers[0].Value != "v1" || m.Body != "payload-v1" || c.URL != "https://hooks.slack.com/x" {
 		return fmt.Errorf("wrong values: %v %v", m.Headers, c)
 	}
 	return nil
@@ -325,7 +326,12 @@ func (s *slack) got() []string {
 // TestEndToEnd drives the app through its pages, as a person would.
 func TestEndToEnd(t *testing.T) {
 	var broken atomic.Bool
+	const payload = "{\n  \"check\": \"příliš & + %\"\n}\n"
 	site := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		b, err := io.ReadAll(r.Body)
+		if err != nil || r.Method != "POST" || r.Header.Get("Content-Type") != "application/json" || string(b) != payload || r.ContentLength != int64(len(payload)) {
+			t.Error("scheduled or manual check did not send the configured JSON request")
+		}
 		if broken.Load() {
 			w.WriteHeader(503)
 		}
@@ -384,10 +390,11 @@ func TestEndToEnd(t *testing.T) {
 	}
 	post("/setup", "token", token, "name", "Ada", "login", "ada", "password", pw, "workspace", "Shop")
 	post("/w/1/channels/new", "kind", "1", "name", "Ops", "url", "https://hooks.slack.com/services/x")
-	post("/w/1/monitors/new", "name", "Checkout", "url", site.URL, "method", "GET", "every", "3600", "timeout", "5", "expect", "200-299",
+	post("/w/1/monitors/new", "name", "Checkout", "url", site.URL, "method", "POST", "every", "3600", "timeout", "5", "expect", "200-299",
+		"body", payload, "hn", "Content-Type", "hv", "application/json", "hs", "",
 		"threshold", "2", "redirects", "0", "cert_days", "14", "channel", "1")
 	state := func(s string) func() bool {
-		re := regexp.MustCompile(`(?s)<h1>Checkout</h1><p><span class="st ` + s)
+		re := regexp.MustCompile(`<h1>Checkout</h1><span class="st ` + s + `"`)
 		return func() bool { return re.MatchString(get("/w/1/monitors/1")) }
 	}
 	wait(t, "the first result", state("up"))

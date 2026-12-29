@@ -12,6 +12,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"monitor/internal/secret"
 	"monitor/internal/store"
@@ -23,14 +24,17 @@ var ErrNotFound = errors.New("not found")
 
 // ErrReenter stops stored secrets from being sent to a different site.
 var ErrReenter = errors.New("The address now points to another site. Enter the header values again, so stored values are not sent there.")
+var ErrReenterBody = errors.New("The address now points to another site. Enter the request body again or remove it.")
 
 type Header struct{ Name, Value string }
 
 type Monitor struct {
-	ID, Workspace                                  int64
+	ID, Workspace, Revision                        int64
 	Name, URL, Method, Expect, Keyword, Domain     string
 	Every, Timeout, Redirects, Threshold, CertDays int
 	Headers                                        []Header
+	Body                                           string
+	HasBody                                        bool // also set when the stored body is withheld
 	Channels                                       []int64
 	Paused                                         bool
 }
@@ -71,7 +75,7 @@ func (m Monitor) HTTPS() bool { return strings.HasPrefix(m.URL, "https://") }
 // ongoing outage says nothing about the new settings.
 func (m Monitor) SameTarget(o Monitor) bool {
 	return m.URL == o.URL && m.Method == o.Method && m.Expect == o.Expect && m.Keyword == o.Keyword &&
-		m.Redirects == o.Redirects && m.Timeout == o.Timeout && slices.Equal(m.Headers, o.Headers)
+		m.Redirects == o.Redirects && m.Timeout == o.Timeout && m.Body == o.Body && slices.Equal(m.Headers, o.Headers)
 }
 
 type FieldErrors map[string]string
@@ -102,7 +106,7 @@ func Validate(m *Monitor) FieldErrors {
 		e["url"] = "Remove the user name and password. Use an Authorization header instead, which is stored encrypted."
 	case strings.ContainsFunc(u.Hostname(), func(r rune) bool { return r > 127 }):
 		e["url"] = "Use the encoded form of this name, starting with xn--."
-	case u.Port() != "" && !port(u.Port()):
+	case !ValidPort(u.Port()):
 		e["url"] = "Use a port between 1 and 65535."
 	default:
 		u.Fragment = ""
@@ -110,6 +114,14 @@ func Validate(m *Monitor) FieldErrors {
 	}
 	if !slices.Contains(Methods, m.Method) {
 		e["method"] = "Choose a method from the list."
+	}
+	switch {
+	case (m.Body != "" || m.HasBody) && (m.Method == "GET" || m.Method == "HEAD"):
+		e["body"] = "Remove the request body or choose a method other than GET or HEAD."
+	case len(m.Body) > 16<<10:
+		e["body"] = "Use up to 16 KiB for the request body."
+	case !utf8.ValidString(m.Body) || strings.ContainsRune(m.Body, 0):
+		e["body"] = "Use UTF-8 text without null characters."
 	}
 	between := func(field string, v, lo, hi int, unit string) {
 		if v < lo || v > hi {
@@ -155,7 +167,11 @@ func Validate(m *Monitor) FieldErrors {
 	return e
 }
 
-func port(s string) bool {
+// ValidPort accepts the scheme default or an explicit TCP port.
+func ValidPort(s string) bool {
+	if s == "" {
+		return true
+	}
 	n, err := strconv.Atoi(s)
 	return err == nil && n >= 1 && n <= 65535
 }
@@ -209,9 +225,12 @@ func (r *Repo) now() int64 {
 func headerRow(id int64, name string) string { return fmt.Sprintf("%d/%s", id, strings.ToLower(name)) }
 
 // Save creates or updates a monitor. Header names in keep retain their stored
-// value. If the settings now check something else, an ongoing outage ends.
-func (r *Repo) Save(ctx context.Context, m *Monitor, keep []string) error {
-	return r.DB.Tx(ctx, func(tx *sql.Tx) error {
+// value. An empty Body with HasBody set retains the encrypted body.
+// If the settings now check something else, an ongoing outage ends.
+func (r *Repo) Save(ctx context.Context, dst *Monitor, keep []string) error {
+	m := *dst
+	m.Headers = slices.Clone(dst.Headers)
+	err := r.DB.Tx(ctx, func(tx *sql.Tx) error {
 		var old Monitor
 		if m.ID == 0 {
 			res, err := tx.Exec(`INSERT INTO monitors(workspace_id,name,url,method,every,timeout,expect,keyword,redirects,threshold,cert_days,created)
@@ -220,23 +239,32 @@ func (r *Repo) Save(ctx context.Context, m *Monitor, keep []string) error {
 				return err
 			}
 			m.ID, _ = res.LastInsertId()
+			m.Revision = 1
 		} else {
-			list, err := r.query(ctx, tx, true, "id=? AND workspace_id=? AND deleted IS NULL", m.ID, m.Workspace)
+			var err error
+			old, err = r.load(ctx, tx, m.ID, m.Workspace, true, false)
 			if err != nil {
 				return err
 			}
-			if len(list) == 0 {
-				return ErrNotFound
+			if old.origin() != m.origin() && m.HasBody && m.Body == "" && old.HasBody {
+				if len(keep) > 0 {
+					return errors.Join(ErrReenter, ErrReenterBody)
+				}
+				return ErrReenterBody
 			}
-			old = list[0]
 			m.Paused = old.Paused
-			if _, err := tx.Exec(`UPDATE monitors SET name=?,url=?,method=?,every=?,timeout=?,expect=?,keyword=?,redirects=?,threshold=?,cert_days=?,
-				domain=CASE WHEN url=? THEN domain END WHERE id=?`, m.Name, m.URL, m.Method, m.Every, m.Timeout, m.Expect, m.Keyword,
-				m.Redirects, m.Threshold, m.CertDays, m.URL, m.ID); err != nil {
+			m.Revision = old.Revision + 1
+			if _, err := tx.Exec(`UPDATE monitors SET revision=revision+1,name=?,url=?,method=?,every=?,timeout=?,expect=?,keyword=?,redirects=?,threshold=?,cert_days=?,
+				domain=CASE WHEN ? THEN domain END WHERE id=?`, m.Name, m.URL, m.Method, m.Every, m.Timeout, m.Expect, m.Keyword,
+				m.Redirects, m.Threshold, m.CertDays, old.Host() == m.Host(), m.ID); err != nil {
 				return err
 			}
-			if old.Host() != m.Host() || old.HTTPS() != m.HTTPS() {
-				for _, t := range []string{"certificates", "dns"} {
+			if old.origin() != m.origin() {
+				tables := []string{"certificates"}
+				if old.Host() != m.Host() {
+					tables = append(tables, "dns", "refreshes")
+				}
+				for _, t := range tables {
 					if _, err := tx.Exec("DELETE FROM "+t+" WHERE monitor_id=?", m.ID); err != nil {
 						return err
 					}
@@ -274,11 +302,30 @@ func (r *Repo) Save(ctx context.Context, m *Monitor, keep []string) error {
 				return ErrNotFound
 			}
 		}
-		if old.ID != 0 && !old.SameTarget(*m) {
+		// Compare the actual payload without exposing a retained secret to the caller.
+		next := m
+		if next.HasBody && next.Body == "" {
+			next.Body = old.Body
+		}
+		if next.Body != old.Body {
+			var sealed []byte
+			if next.Body != "" {
+				sealed = r.Box.Seal("body", strconv.FormatInt(m.ID, 10), []byte(next.Body))
+			}
+			if _, err := tx.Exec("UPDATE monitors SET request_body=? WHERE id=?", sealed, m.ID); err != nil {
+				return err
+			}
+		}
+		m.HasBody = next.Body != ""
+		if old.ID != 0 && !old.SameTarget(next) {
 			return EndOutage(tx, m.ID, r.now())
 		}
 		return nil
 	})
+	if err == nil {
+		*dst = m
+	}
+	return err
 }
 
 // EndOutage closes an ongoing outage without a recovery alert.
@@ -287,119 +334,149 @@ func EndOutage(tx *sql.Tx, id, now int64) error {
 	return err
 }
 
-type queryer interface {
-	QueryContext(context.Context, string, ...any) (*sql.Rows, error)
-}
-
-func (r *Repo) query(ctx context.Context, q queryer, secrets bool, where string, args ...any) ([]Monitor, error) {
-	rows, err := q.QueryContext(ctx, `SELECT id,workspace_id,name,url,method,every,timeout,expect,keyword,redirects,threshold,cert_days,coalesce(domain,''),paused IS NOT NULL
-		FROM monitors WHERE `+where+" ORDER BY name COLLATE NOCASE,id", args...)
-	if err != nil {
-		return nil, err
+// load reads one monitor and its request settings in a single transaction.
+// Active checks are internal. All user requests require a workspace match.
+func (r *Repo) load(ctx context.Context, tx *sql.Tx, id, workspace int64, secrets, active bool) (Monitor, error) {
+	var m Monitor
+	var sealed []byte
+	err := tx.QueryRowContext(ctx, `SELECT id,workspace_id,name,url,method,every,timeout,expect,keyword,redirects,threshold,cert_days,
+        coalesce(domain,''),paused IS NOT NULL,revision,request_body IS NOT NULL,CASE WHEN ?1 THEN request_body END
+        FROM monitors WHERE id=?2 AND deleted IS NULL AND
+        (CASE WHEN ?3 THEN paused IS NULL ELSE workspace_id=?4 END)`, secrets, id, active, workspace).Scan(
+		&m.ID, &m.Workspace, &m.Name, &m.URL, &m.Method, &m.Every, &m.Timeout, &m.Expect, &m.Keyword, &m.Redirects,
+		&m.Threshold, &m.CertDays, &m.Domain, &m.Paused, &m.Revision, &m.HasBody, &sealed)
+	if errors.Is(err, sql.ErrNoRows) {
+		return Monitor{}, ErrNotFound
 	}
-	var out []Monitor
-	index := map[int64]int{}
-	for rows.Next() {
-		var m Monitor
-		if err := rows.Scan(&m.ID, &m.Workspace, &m.Name, &m.URL, &m.Method, &m.Every, &m.Timeout, &m.Expect, &m.Keyword, &m.Redirects,
-			&m.Threshold, &m.CertDays, &m.Domain, &m.Paused); err != nil {
-			rows.Close()
-			return nil, err
+	if err != nil {
+		return Monitor{}, err
+	}
+	if secrets && m.HasBody {
+		body, err := r.Box.Open("body", strconv.FormatInt(id, 10), sealed)
+		if err != nil {
+			return Monitor{}, err
 		}
-		index[m.ID] = len(out)
-		out = append(out, m)
+		m.Body = string(body)
 	}
-	rows.Close()
-	if err := rows.Err(); err != nil || len(out) == 0 {
-		return out, err
-	}
-	sub := "IN (SELECT id FROM monitors WHERE " + where + ")"
-
-	hs, err := q.QueryContext(ctx, "SELECT monitor_id,name,value FROM monitor_headers WHERE monitor_id "+sub+" ORDER BY monitor_id,name", args...)
+	hs, err := tx.QueryContext(ctx, "SELECT name,CASE WHEN ? THEN value END FROM monitor_headers WHERE monitor_id=? ORDER BY name", secrets, id)
 	if err != nil {
-		return nil, err
+		return Monitor{}, err
 	}
 	defer hs.Close()
 	for hs.Next() {
-		var id int64
 		var h Header
-		var v []byte
-		if err := hs.Scan(&id, &h.Name, &v); err != nil {
-			return nil, err
+		var value []byte
+		if err := hs.Scan(&h.Name, &value); err != nil {
+			return Monitor{}, err
 		}
 		if secrets {
-			p, err := r.Box.Open("header", headerRow(id, h.Name), v)
+			plain, err := r.Box.Open("header", headerRow(id, h.Name), value)
 			if err != nil {
-				return nil, err
+				return Monitor{}, err
 			}
-			h.Value = string(p)
+			h.Value = string(plain)
 		}
-		if i, ok := index[id]; ok {
-			out[i].Headers = append(out[i].Headers, h)
-		}
+		m.Headers = append(m.Headers, h)
 	}
 	if err := hs.Err(); err != nil {
-		return nil, err
+		return Monitor{}, err
 	}
-	hs.Close()
-	cs, err := q.QueryContext(ctx, "SELECT monitor_id,channel_id FROM monitor_channels WHERE monitor_id "+sub+" ORDER BY channel_id", args...)
+	if active {
+		return m, nil // alerts use the current channel links at record time
+	}
+	cs, err := tx.QueryContext(ctx, "SELECT channel_id FROM monitor_channels WHERE monitor_id=? ORDER BY channel_id", id)
 	if err != nil {
-		return nil, err
+		return Monitor{}, err
 	}
 	defer cs.Close()
 	for cs.Next() {
-		var id, c int64
-		if err := cs.Scan(&id, &c); err != nil {
+		var channel int64
+		if err := cs.Scan(&channel); err != nil {
+			return Monitor{}, err
+		}
+		m.Channels = append(m.Channels, channel)
+	}
+	return m, cs.Err()
+}
+
+func (r *Repo) Get(ctx context.Context, workspace, id int64, secrets bool) (Monitor, error) {
+	tx, err := r.DB.R.BeginTx(ctx, nil)
+	if err != nil {
+		return Monitor{}, err
+	}
+	defer tx.Rollback()
+	return r.load(ctx, tx, id, workspace, secrets, false)
+}
+
+// Summary omits headers, bodies and alert destinations.
+type Summary struct {
+	Monitor
+	HasChannel bool
+}
+
+// List returns dashboard data for a workspace or one selected monitor.
+func (r *Repo) List(ctx context.Context, workspace, id int64) ([]Summary, error) {
+	query := `SELECT id,name,url,method,every,cert_days,coalesce(domain,''),paused IS NOT NULL,
+        request_body IS NOT NULL,EXISTS(SELECT 1 FROM monitor_channels WHERE monitor_id=monitors.id)
+        FROM monitors WHERE workspace_id=? AND deleted IS NULL`
+	args := []any{workspace}
+	if id != 0 {
+		query += " AND id=?"
+		args = append(args, id)
+	} else {
+		query += " ORDER BY name COLLATE NOCASE,id"
+	}
+	rows, err := r.DB.R.QueryContext(ctx, query, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []Summary
+	for rows.Next() {
+		var m Summary
+		m.Workspace = workspace
+		if err := rows.Scan(&m.ID, &m.Name, &m.URL, &m.Method, &m.Every, &m.CertDays, &m.Domain, &m.Paused, &m.HasBody, &m.HasChannel); err != nil {
 			return nil, err
 		}
-		if i, ok := index[id]; ok {
-			out[i].Channels = append(out[i].Channels, c)
+		out = append(out, m)
+	}
+	return out, rows.Err()
+}
+
+// Schedule only needs IDs and intervals. Zero selects all active monitors.
+func (r *Repo) Schedule(ctx context.Context, id int64) (map[int64]int, error) {
+	query := "SELECT id,every FROM monitors WHERE deleted IS NULL AND paused IS NULL"
+	var args []any
+	if id != 0 {
+		query += " AND id=?"
+		args = append(args, id)
+	}
+	rows, err := r.DB.R.QueryContext(ctx, query, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[int64]int{}
+	for rows.Next() {
+		var key int64
+		var every int
+		if err := rows.Scan(&key, &every); err != nil {
+			return nil, err
 		}
+		out[key] = every
 	}
-	return out, cs.Err()
+	return out, rows.Err()
 }
 
-// Get returns a monitor of a workspace. Header values are empty unless secrets is set.
-func (r *Repo) Get(ctx context.Context, workspace, id int64, secrets bool) (Monitor, error) {
-	l, err := r.query(ctx, r.DB.R, secrets, "id=? AND workspace_id=? AND deleted IS NULL", id, workspace)
-	if err != nil {
-		return Monitor{}, err
-	}
-	if len(l) == 0 {
-		return Monitor{}, ErrNotFound
-	}
-	return l[0], nil
-}
-
-func (r *Repo) List(ctx context.Context, workspace int64, q string) ([]Monitor, error) {
-	like := "%" + strings.NewReplacer(`\`, `\\`, "%", `\%`, "_", `\_`).Replace(q) + "%"
-	return r.query(ctx, r.DB.R, false, `workspace_id=? AND deleted IS NULL AND (name LIKE ? ESCAPE '\' OR url LIKE ? ESCAPE '\')`, workspace, like, like)
-}
-
-// Active returns every monitor that should run, with its secrets.
-func (r *Repo) Active(ctx context.Context) ([]Monitor, error) {
-	return r.query(ctx, r.DB.R, true, "deleted IS NULL AND paused IS NULL")
-}
-
-// ActiveOne returns a monitor that should run, or ErrNotFound.
+// ActiveOne reads the address, body and headers from the same snapshot.
+// An edit must never combine one revision's URL with another's secrets.
 func (r *Repo) ActiveOne(ctx context.Context, id int64) (Monitor, error) {
-	return r.active(ctx, r.DB.R, id)
-}
-
-// ActiveTx is ActiveOne within a transaction.
-func (r *Repo) ActiveTx(ctx context.Context, tx *sql.Tx, id int64) (Monitor, error) {
-	return r.active(ctx, tx, id)
-}
-
-func (r *Repo) active(ctx context.Context, q queryer, id int64) (Monitor, error) {
-	l, err := r.query(ctx, q, true, "id=? AND deleted IS NULL AND paused IS NULL", id)
+	tx, err := r.DB.R.BeginTx(ctx, nil)
 	if err != nil {
 		return Monitor{}, err
 	}
-	if len(l) == 0 {
-		return Monitor{}, ErrNotFound
-	}
-	return l[0], nil
+	defer tx.Rollback()
+	return r.load(ctx, tx, id, 0, true, true)
 }
 
 // Delete removes settings, secrets and measurements. The name, incidents and
@@ -407,7 +484,7 @@ func (r *Repo) active(ctx context.Context, q queryer, id int64) (Monitor, error)
 func (r *Repo) Delete(ctx context.Context, workspace, id int64) error {
 	return r.DB.Tx(ctx, func(tx *sql.Tx) error {
 		now := r.now()
-		res, err := tx.Exec("UPDATE monitors SET deleted=?,url='',keyword='',domain=NULL WHERE id=? AND workspace_id=? AND deleted IS NULL", now, id, workspace)
+		res, err := tx.Exec("UPDATE monitors SET deleted=?,url='',keyword='',domain=NULL,request_body=NULL WHERE id=? AND workspace_id=? AND deleted IS NULL", now, id, workspace)
 		if err != nil {
 			return err
 		}
@@ -417,7 +494,7 @@ func (r *Repo) Delete(ctx context.Context, workspace, id int64) error {
 		if err := EndOutage(tx, id, now); err != nil {
 			return err
 		}
-		for _, t := range []string{"monitor_headers", "monitor_channels", "recent", "trend", "certificates", "dns"} {
+		for _, t := range []string{"monitor_headers", "monitor_channels", "recent", "trend", "certificates", "dns", "refreshes"} {
 			if _, err := tx.Exec("DELETE FROM "+t+" WHERE monitor_id=?", id); err != nil {
 				return err
 			}

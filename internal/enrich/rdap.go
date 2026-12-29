@@ -148,7 +148,7 @@ func (e *Enricher) server(ctx context.Context, tld string) (string, error) {
 }
 
 func (e *Enricher) refreshDomains(ctx context.Context) error {
-	list, err := e.due(ctx, "LEFT JOIN domains d ON d.name=m.domain WHERE (d.name IS NULL OR d.next_at<=?)")
+	list, err := e.due(ctx, "domain", "LEFT JOIN domains d ON d.name=m.domain", "d.name IS NULL OR d.next_at<=?")
 	if err != nil {
 		return err
 	}
@@ -156,11 +156,14 @@ func (e *Enricher) refreshDomains(ctx context.Context) error {
 		if ctx.Err() != nil {
 			return nil
 		}
-		name, err := e.lookup(ctx, m.Host(), m.Domain)
+		name, err := e.lookup(ctx, m.Host(), m.Domain, m.Manual)
 		if err != nil {
 			return err
 		}
-		if _, err := e.DB.W.ExecContext(ctx, "UPDATE monitors SET domain=? WHERE id=? AND url=?", name, m.ID, m.URL); err != nil {
+		if _, err := e.DB.W.ExecContext(ctx, "UPDATE monitors SET domain=? WHERE id=? AND url=? AND deleted IS NULL AND paused IS NULL", name, m.ID, m.URL); err != nil {
+			return err
+		}
+		if err := e.finish(ctx, m, "domain"); err != nil {
 			return err
 		}
 	}
@@ -171,7 +174,7 @@ func (e *Enricher) refreshDomains(ctx context.Context) error {
 // lookup finds the registered domain of host, stores what the registry says
 // about it and returns the name it was stored under. Problems are stored too,
 // so only database errors are returned.
-func (e *Enricher) lookup(ctx context.Context, host, known string) (string, error) {
+func (e *Enricher) lookup(ctx context.Context, host, known string, force bool) (string, error) {
 	now := e.now()
 	labels := strings.Split(host, ".")
 	var names []string // from the full name to the one below the top level
@@ -185,7 +188,7 @@ func (e *Enricher) lookup(ctx context.Context, host, known string) (string, erro
 		if err != nil && err != sql.ErrNoRows {
 			return "", err
 		}
-		if fresh {
+		if fresh && !force {
 			return n, nil
 		}
 		if err == nil && known == n {
@@ -203,6 +206,17 @@ func (e *Enricher) lookup(ctx context.Context, host, known string) (string, erro
 	tld := labels[len(labels)-1]
 	base, err := e.server(ctx, tld)
 	if err == nil && base == "" {
+		// If a registry disappears from the bootstrap list, keep the old
+		// details linked so they can be shown as stale.
+		if known != "" && known != tld {
+			res, err := e.DB.W.ExecContext(ctx, "UPDATE domains SET next_at=?,error=? WHERE name=? AND checked IS NOT NULL", now+7*86400, noRDAP, known)
+			if err != nil {
+				return "", err
+			}
+			if n, _ := res.RowsAffected(); n > 0 {
+				return known, nil
+			}
+		}
 		_, err := e.DB.W.ExecContext(ctx, "INSERT OR REPLACE INTO domains(name,next_at,error) VALUES(?,?,?)", tld, now+7*86400, noRDAP)
 		return tld, err
 	}
