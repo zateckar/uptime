@@ -234,13 +234,41 @@ To change an existing secret's destinations, enter the reveal key or supply the 
 
 ### Enable reveal for workspace owners
 
-Run this once in a private terminal with the updated image:
+Choose one method and run it in a private terminal. Both print a new reveal key and its SHA-256 hash.
+
+**Option 1 — Docker Compose**
+
+Run this from the directory containing `compose.yaml` with the updated monitor image.
 
 ```sh
 docker compose run --rm --no-deps monitor generate-reveal-key
 ```
 
-Save the first line's key in a password manager. Copy only the `MONITOR_REVEAL_KEY_HASH=...` line into `.env` and run `docker compose up -d monitor`. To rotate the reveal key, repeat these steps. The verifier is shared across this installation. Each owner still needs a current login and ownership of the specific workspace. Global administrator status alone grants no access.
+**Option 2 — Windows PowerShell 5.1 or PowerShell 7**
+
+This generates the key locally without Docker. The monitor hashes the UTF-8 bytes of the Base64 text you enter.
+
+```powershell
+$bytes = New-Object byte[] 32
+$rng = [System.Security.Cryptography.RandomNumberGenerator]::Create()
+try { $rng.GetBytes($bytes) } finally { $rng.Dispose() }
+$key = [Convert]::ToBase64String($bytes)
+
+$sha = [System.Security.Cryptography.SHA256]::Create()
+try { $hash = $sha.ComputeHash([Text.Encoding]::UTF8.GetBytes($key)) } finally { $sha.Dispose() }
+$hex = [BitConverter]::ToString($hash).Replace("-", "").ToLowerInvariant()
+
+Write-Host "Reveal key (save privately): $key"
+Write-Host "MONITOR_REVEAL_KEY_HASH=$hex"
+```
+
+**Configure the monitor**
+
+1. Save the key from the first line in a password manager.
+2. Copy only the `MONITOR_REVEAL_KEY_HASH=...` line into `.env`, replacing any previous value.
+3. Run `docker compose up -d monitor` from the Compose directory.
+
+To rotate the reveal key, repeat these steps. The verifier is shared across this installation. Each owner still needs a current login and ownership of the specific workspace. Global administrator status alone grants no access.
 
 **Reveal** checks the key for each value. It is also available on edit forms for stored header values, bodies, Slack webhooks and Telegram tokens. The dialog clears after 30 seconds or when the tab is hidden. Server logs record the user, workspace, item and result. Ten incorrect attempts per user or 30 per client address in 15 minutes temporarily block further attempts.
 
