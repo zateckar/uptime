@@ -74,6 +74,7 @@ internal/alert/     outbox, slack, telegram
 internal/enrich/    dns, rdap
 internal/auth/      passwords, sessions, oidc, invitations, roles
 internal/secret/    encryption at rest
+internal/variables/ workspace variables, reference expansion and destination rules
 internal/web/       handlers, templates/, app.css, app.js (all embedded)
 vendor/             committed
 Dockerfile
@@ -159,11 +160,13 @@ Measurements stop growing after 90 days. Only incidents and alerts keep growing,
 
 ## 8. Security
 
-**Encryption at rest.** A 32-byte master key comes from `MONITOR_KEY_FILE` or `MONITOR_KEY`. HKDF derives a key per purpose; values use AES-256-GCM bound to their row, so ciphertext cannot be moved between rows. Covered: custom headers, request bodies, channel tokens and password hashes. The app will not start with a missing or wrong key. `rotate-key` re-encrypts everything.
+**Encryption at rest.** A 32-byte master key comes from `MONITOR_KEY_FILE` or `MONITOR_KEY`. HKDF derives a key per purpose; values use AES-256-GCM bound to their row, so ciphertext cannot be moved between rows. This covers variables, custom header values, request bodies, channel configuration and password hashes. The app will not start with a missing or wrong key. `rotate-key` re-encrypts everything.
 
 > Losing the key means losing those values. Back it up separately from the database.
 
-**Header values and request bodies** are write-only. The UI shows whether a body is stored. Changing the origin requires removing or re-entering the stored secrets.
+**Workspace variables.** Schema 8 adds variables, variable_refs and monitor_addresses. The application binds encrypted values to the workspace, variable ID and secret flag. It tracks references in the same transaction as the consumer. A rename or rotation revalidates and updates affected consumers atomically, advances monitor revisions and invalidates their DNS caches. The public address used for DNS and domain inventory masks secret substitutions. Checks resolve the original template from the same snapshot as the credentials. Templated channel deliveries validate resolved fields and suppress remote error detail.
+
+**Reveal.** Owners submit a separate random key for one value over a protected POST. Its configured SHA-256 verifier authorizes disclosure in the UI. The service logs the outcome without values and limits failed attempts. It returns plain text with no-store. The browser clears the dialog after 30 seconds, on dismissal or when hidden. The same verification allows a change of destination rules without re-entering the value. Unattended use and key rotation still rely on the master key.
 
 **Passwords.** PBKDF2-HMAC-SHA-256 with 600,000 iterations and a per-user salt, then encrypted. Argon2id resists GPUs better but adds `golang.org/x/crypto`; encryption means a stolen database alone cannot be cracked. Sign-in is limited per address and user name, so strangers can neither guess for long nor lock someone out.
 
@@ -180,6 +183,8 @@ Measurements stop growing after 90 days. Only incidents and alerts keep growing,
 | See monitors, incidents, delivery log | yes | yes | yes |
 | Change, pause, run monitors | | yes | yes |
 | Manage alert channels | | yes | yes |
+| Reference workspace variables | | yes | yes |
+| Manage variables and reveal with a separate key | | | yes |
 | Members, invitations, workspace settings | | | yes |
 
 - Every workspace query takes the workspace ID, and composite foreign keys stop a monitor from referencing another workspace's channel. Unknown and forbidden IDs both return 404.
@@ -193,7 +198,8 @@ Measurements stop growing after 90 days. Only incidents and alerts keep growing,
 ```
 users  identities  sessions  oidc_flows
 workspaces  memberships  invitations
-monitors  monitor_headers  monitor_channels
+monitors  monitor_headers  monitor_channels  monitor_addresses
+variables  variable_refs
 recent  trend  outages
 channels  alerts
 certificates  dns  domains  refreshes
@@ -212,7 +218,7 @@ SQLite runs in WAL mode with foreign keys on. Each of the eight read connections
 
 Design F: a Windows admin-console look with the Task Manager layout.
 
-- **Workspace pages:** Monitors, Incidents and alerts, Alert channels, Members.
+- **Workspace pages:** Monitors, Incidents and alerts, Alert channels, Variables, Members.
 - **Monitor list:** name, state and a heartbeat of the last 30 checks. Beats are equal in size: pale green for passed, strong red for failed, grey while paused. The state is always written beside them, so colour is not the only cue. Hovering a beat shows its time and result. Problems sort first.
 - **Monitor page:** one page without tabs: response-time graph; Certificate, Domain and DNS beside availability and downtime; then incidents and alerts.
 - **Response-time graph:** individual checks for 1, 6 and 24 hours (default 24), or a line for the selected statistic in each longer period, over pale layers showing its DNS, TCP, TLS, TTFB and download share. An outage is a red mark across the full height, as wide as it lasted and at least 3 px; no response time is drawn under it. If a monitor follows redirects, their time is a sixth, grey layer.

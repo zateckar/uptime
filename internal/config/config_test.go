@@ -1,7 +1,9 @@
 package config
 
 import (
+	"crypto/sha256"
 	"encoding/base64"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -18,6 +20,16 @@ func env(kv ...string) func(string) string {
 }
 
 var key = base64.StdEncoding.EncodeToString(make([]byte, 32))
+
+func TestRevealVerifier(t *testing.T) {
+	for _, raw := range []string{"", key, "separate-key"} {
+		digest := fmt.Sprintf("%x", sha256.Sum256([]byte(raw)))
+		c, err := Load(env("MONITOR_HOST", "m.example", "MONITOR_KEY", key, "MONITOR_REVEAL_KEY_HASH", digest))
+		if (err == nil) != (raw == "separate-key") || err == nil && len(c.RevealHash) != 32 {
+			t.Fatal("unexpected reveal hash validation", err)
+		}
+	}
+}
 
 func TestLoadRejects(t *testing.T) {
 	file := filepath.Join(t.TempDir(), "k")

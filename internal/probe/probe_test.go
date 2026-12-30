@@ -265,6 +265,28 @@ func TestRedirectDropsHeaders(t *testing.T) {
 	}
 }
 
+func TestSecretRedirectScope(t *testing.T) {
+	s := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/start":
+			http.Redirect(w, r, "/ok", 302)
+		case "/ok":
+			w.WriteHeader(200)
+		default:
+			t.Error("out-of-scope redirect")
+		}
+	}))
+	defer s.Close()
+	roots := x509.NewCertPool()
+	roots.AddCert(s.Certificate())
+	host := "example.com:" + port(s)
+	m := mon("https://" + host + "/start")
+	m.SecretRules = []string{host + "\n/start"}
+	want(t, "path restriction", local(roots).Do(ctx, m), check.Failed|check.CodeRedirect)
+	m.SecretRules = []string{host}
+	want(t, "approved redirect", local(roots).Do(ctx, m), 200)
+}
+
 func TestRedirectRefused(t *testing.T) {
 	to := ""
 	s := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.Header().Set("Location", to); w.WriteHeader(302) }))

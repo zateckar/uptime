@@ -13,7 +13,16 @@ h1 { font-size: 16px; font-weight: 600; }
 a { color: var(--accent); }
 :focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 .sr { position: absolute; clip-path: inset(50%); width: 1px; height: 1px; overflow: hidden; }
-.js .nojs { display: none; }
+.js .nojs, html:not(.js) .with-js { display: none; }
+.vars td:last-child { white-space: nowrap; width: 1%; }
+.vars .rules { white-space: pre-line; }
+.js .variable-form:not(:has([name=secret]:checked)) .destinations { display: none; }
+.headers .row:has([data-reveal]) { grid-template-columns: minmax(0,1fr) minmax(0,1fr) auto; }
+.suggest { display: flex; gap: 3px; flex-wrap: wrap; margin: 4px 0; max-height: 100px; overflow: auto; }
+.suggest button.active { color: white; background: var(--accent); }
+.reveal { width: min(440px, calc(100vw - 24px)); }
+.reveal [hidden] { display:none; }
+.reveal textarea { min-height: 62px; }
 
 button, .btn, input, select, textarea { font: inherit; color: inherit; border: 1px solid; border-radius: 0; min-height: 26px; padding: 3px 10px; }
 textarea { display: block; width: 100%; margin: 6px 0; resize: vertical; font-family: Consolas, monospace; background: var(--bg); border-color: var(--sunken); }

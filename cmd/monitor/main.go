@@ -3,6 +3,8 @@ package main
 
 import (
 	"context"
+	"crypto/rand"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"io"
@@ -37,6 +39,7 @@ const usage = `Usage: monitor [command]
   restore FILE       replace the database with a backup, read from standard input if FILE is -; stop the app first
   reset-password USER
                      give a user a new password and end their sessions; the app may keep running
+  generate-reveal-key  print a new reveal key and its configuration hash
   rotate-key         encrypt all secrets with MONITOR_NEW_KEY or MONITOR_NEW_KEY_FILE; stop the app first
 `
 
@@ -64,6 +67,8 @@ func main() {
 		}
 	case args[0] == "reset-password" && len(args) == 2:
 		err = resetPassword(ctx, os.Getenv, args[1])
+	case args[0] == "generate-reveal-key" && len(args) == 1:
+		err = generateRevealKey(os.Stdout)
 	case args[0] == "rotate-key" && len(args) == 1:
 		err = rotateKey(ctx, os.Getenv)
 	default:
@@ -74,6 +79,12 @@ func main() {
 		fmt.Fprintln(os.Stderr, "monitor:", err)
 		os.Exit(1)
 	}
+}
+
+func generateRevealKey(w io.Writer) error {
+	key := rand.Text()
+	_, err := fmt.Fprintf(w, "Reveal key (save privately): %s\nMONITOR_REVEAL_KEY_HASH=%x\n", key, sha256.Sum256([]byte(key)))
+	return err
 }
 
 func dbPath(getenv func(string) string) string {

@@ -60,16 +60,17 @@ func (f field) Describes() string {
 }
 
 type page struct {
-	Title                  string
-	User                   ctxUser
-	Tab                    string
-	Window                 bool // a small centred window instead of a full page
-	Flash                  string
-	FlashOK                bool
-	Foot                   []string
-	Updated                string
-	CSS, JS, Icon, ChartJS string
-	D                      any
+	Title                          string
+	User                           ctxUser
+	Tab                            string
+	Window                         bool // a small centred window instead of a full page
+	Flash                          string
+	FlashOK                        bool
+	Foot                           []string
+	Updated                        string
+	CSS, JS, Icon, ChartJS, VarsJS string
+	Reveal                         bool
+	D                              any
 }
 
 var (
@@ -146,6 +147,10 @@ func acceptsGzip(r *http.Request) bool {
 
 func (s *Server) render(w http.ResponseWriter, r *http.Request, status int, name string, p page) error {
 	p.CSS, p.JS, p.Icon = asset("app.css"), asset("app.js"), asset("icon.svg")
+	if p.User.Can(2) && (p.Tab == "variables" || p.Tab == "channels" || p.Tab == "monitors") {
+		p.VarsJS = asset("variables.js")
+		p.Reveal = p.User.Can(3) && len(s.Cfg.RevealHash) > 0
+	}
 	if name == "monitors" {
 		p.ChartJS = asset("chart.js")
 	}

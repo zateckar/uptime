@@ -5,6 +5,8 @@
 {{- else}}<input id="f-{{.Name}}" name="{{.Name}}" type="{{or .Type "text"}}" value="{{.Value}}"{{if .Max}} min="{{.Min}}" max="{{.Max}}"{{end}}{{if .Auto}} autocomplete="{{.Auto}}"{{end}}{{if .Placeholder}} placeholder="{{.Placeholder}}"{{end}}{{if not .Optional}} required{{end}}{{if .Err}} aria-invalid="true"{{end}}{{with .Describes}} aria-describedby="{{.}}"{{end}}>{{end}}
 {{- with .Hint}}<small id="h-{{$.Name}}">{{.}}</small>{{end}}{{with .Err}}<small class="err" id="e-{{$.Name}}">{{.}}</small>{{end}}</div>{{end}}
 
+{{define "references"}}{{if .}}<small>Type <code>{{"{{"}}</code> to insert a variable. Editors can see template text. Keep credentials in secret variables.</small><datalist class="references">{{range .}}<option value="{{.}}"></option>{{end}}</datalist>{{end}}{{end}}
+
 {{define "error"}}{{with .}}<p class="note bad" role="alert">{{.}}</p>{{end}}{{end}}
 
 {{define "events"}}<div class="scroll"><table class="ev"><thead><tr><th class="t">Time</th><th>Event</th><th>State</th></tr></thead>
@@ -15,10 +17,11 @@
 
 {{define "base"}}<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>{{.Title}} - HTTP monitor</title>
-<link rel="icon" href="{{.Icon}}"><link rel="stylesheet" href="{{.CSS}}">{{if .ChartJS}}<script src="{{.ChartJS}}" defer></script>{{end}}<script src="{{.JS}}" defer></script></head>
+<link rel="icon" href="{{.Icon}}"><link rel="stylesheet" href="{{.CSS}}">{{if .ChartJS}}<script src="{{.ChartJS}}" defer></script>{{end}}<script src="{{.JS}}" defer></script>{{if .VarsJS}}<script src="{{.VarsJS}}" defer></script>{{end}}</head>
 {{if .Window}}<body class="center"><main><section class="win"><h1>{{.Title}}</h1>{{with .Flash}}<p class="note{{if not $.FlashOK}} bad{{end}}" role="status">{{.}}</p>{{end}}{{template "content" .}}</section></main></body>
 {{else}}<body><div id="app"><header class="top"><nav aria-label="Pages">
 {{- with .User.Workspace.ID}}<a href="/w/{{.}}/monitors"{{if eq $.Tab "monitors"}} aria-current="page"{{end}}>Monitors</a><a href="/w/{{.}}/incidents"{{if eq $.Tab "incidents"}} aria-current="page"{{end}}>Incidents and alerts</a><a href="/w/{{.}}/channels"{{if eq $.Tab "channels"}} aria-current="page"{{end}}>Alert channels</a>
+{{- if $.User.Can 2}}<a href="/w/{{.}}/variables"{{if eq $.Tab "variables"}} aria-current="page"{{end}}>Variables</a>{{end}}
 {{- if $.User.Can 3}}<a href="/w/{{.}}/members"{{if eq $.Tab "members"}} aria-current="page"{{end}}>Members</a>{{end}}{{else}}<a href="/">Monitors</a>{{end}}
 {{- if .User.Admin}}<a href="/admin/workspaces{{with $.User.Workspace.ID}}?ws={{.}}{{end}}"{{if eq .Tab "admin"}} aria-current="page"{{end}}>Workspaces</a>{{end}}<a href="/account{{with $.User.Workspace.ID}}?ws={{.}}{{end}}"{{if eq .Tab "account"}} aria-current="page"{{end}}>Account</a></nav>
 {{- if .User.Workspace.ID}}<form class="ws" action="/switch"><span class="me">{{.User.Who}}</span><label for="ws">Workspace</label><select id="ws" name="ws">{{range .User.Workspaces}}<option value="{{.ID}}"{{if eq .ID $.User.Workspace.ID}} selected{{end}}>{{.Name}}</option>{{end}}</select><button class="nojs">Switch</button></form>{{else}}<div class="ws"><span class="me">{{.User.Who}}</span></div>{{end}}</header>

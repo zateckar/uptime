@@ -16,6 +16,7 @@ import (
 
 	"monitor/internal/secret"
 	"monitor/internal/store"
+	"monitor/internal/variables"
 )
 
 const MaxInterval = 86400
@@ -31,6 +32,9 @@ var ErrReenterBody = errors.New("The address now points to another site. Enter t
 type Header struct{ Name, Value string }
 
 type Monitor struct {
+	HasRefs                                        bool
+	URLTemplate                                    string
+	SecretRules                                    []string
 	SkipAAAA                                       string // newline-delimited hostnames learned by this revision
 	ID, Workspace, Revision                        int64
 	Name, URL, Method, Expect, Keyword, Domain     string
@@ -103,6 +107,7 @@ func Validate(m *Monitor) FieldErrors {
 	}
 	u, err := url.Parse(m.URL)
 	switch {
+	case variables.Has(m.URL) && len(m.URL) <= 2000: // validated with the other settings in Save
 	case err != nil || u.Hostname() == "" || len(m.URL) > 2000 || (u.Scheme != "http" && u.Scheme != "https"):
 		e["url"] = "Enter an address starting with http:// or https://."
 	case u.User != nil:
@@ -232,101 +237,11 @@ func headerRow(id int64, name string) string { return fmt.Sprintf("%d/%s", id, s
 // value. An empty Body with HasBody set retains the encrypted body.
 // If the settings now check something else, an ongoing outage ends.
 func (r *Repo) Save(ctx context.Context, dst *Monitor, keep []string) error {
+	return r.SaveAs(ctx, dst, keep, false)
+}
+func (r *Repo) SaveAs(ctx context.Context, dst *Monitor, keep []string, owner bool) error {
 	m := *dst
-	m.SkipAAAA = ""
-	m.Headers = slices.Clone(dst.Headers)
-	err := r.DB.Tx(ctx, func(tx *sql.Tx) error {
-		var old Monitor
-		if m.ID == 0 {
-			res, err := tx.Exec(`INSERT INTO monitors(workspace_id,name,url,method,every,timeout,expect,keyword,redirects,threshold,cert_days,created)
-				VALUES(?,?,?,?,?,?,?,?,?,?,?,?)`, m.Workspace, m.Name, m.URL, m.Method, m.Every, m.Timeout, m.Expect, m.Keyword, m.Redirects, m.Threshold, m.CertDays, r.now())
-			if err != nil {
-				return err
-			}
-			m.ID, _ = res.LastInsertId()
-			m.Revision = 1
-		} else {
-			var err error
-			old, err = r.load(ctx, tx, m.ID, m.Workspace, true, false)
-			if err != nil {
-				return err
-			}
-			if old.origin() != m.origin() && m.HasBody && m.Body == "" && old.HasBody {
-				if len(keep) > 0 {
-					return errors.Join(ErrReenter, ErrReenterBody)
-				}
-				return ErrReenterBody
-			}
-			m.Paused = old.Paused
-			m.Revision = old.Revision + 1
-			if _, err := tx.Exec(`UPDATE monitors SET revision=revision+1,skip_aaaa='',name=?,url=?,method=?,every=?,timeout=?,expect=?,keyword=?,redirects=?,threshold=?,cert_days=?,
-				domain=CASE WHEN ? THEN domain END WHERE id=?`, m.Name, m.URL, m.Method, m.Every, m.Timeout, m.Expect, m.Keyword,
-				m.Redirects, m.Threshold, m.CertDays, old.Host() == m.Host(), m.ID); err != nil {
-				return err
-			}
-			if old.origin() != m.origin() {
-				tables := []string{"certificates"}
-				if old.Host() != m.Host() {
-					tables = append(tables, "dns", "refreshes")
-				}
-				for _, t := range tables {
-					if _, err := tx.Exec("DELETE FROM "+t+" WHERE monitor_id=?", m.ID); err != nil {
-						return err
-					}
-				}
-			}
-		}
-		for _, h := range old.Headers {
-			for _, k := range keep {
-				if strings.EqualFold(k, h.Name) && !slices.ContainsFunc(m.Headers, func(n Header) bool { return strings.EqualFold(n.Name, h.Name) }) {
-					if old.origin() != m.origin() {
-						return ErrReenter
-					}
-					m.Headers = append(m.Headers, h)
-				}
-			}
-		}
-		slices.SortFunc(m.Headers, func(a, b Header) int { return strings.Compare(strings.ToLower(a.Name), strings.ToLower(b.Name)) })
-		if _, err := tx.Exec("DELETE FROM monitor_headers WHERE monitor_id=?", m.ID); err != nil {
-			return err
-		}
-		for _, h := range m.Headers {
-			if _, err := tx.Exec("INSERT INTO monitor_headers VALUES(?,?,?)", m.ID, h.Name, r.Box.Seal("header", headerRow(m.ID, h.Name), []byte(h.Value))); err != nil {
-				return err
-			}
-		}
-		if _, err := tx.Exec("DELETE FROM monitor_channels WHERE monitor_id=?", m.ID); err != nil {
-			return err
-		}
-		for _, c := range m.Channels {
-			res, err := tx.Exec("INSERT INTO monitor_channels SELECT workspace_id,?,id FROM channels WHERE id=? AND workspace_id=? AND deleted IS NULL", m.ID, c, m.Workspace)
-			if err != nil {
-				return err
-			}
-			if n, _ := res.RowsAffected(); n == 0 {
-				return ErrNotFound
-			}
-		}
-		// Compare the actual payload without exposing a retained secret to the caller.
-		next := m
-		if next.HasBody && next.Body == "" {
-			next.Body = old.Body
-		}
-		if next.Body != old.Body {
-			var sealed []byte
-			if next.Body != "" {
-				sealed = r.Box.Seal("body", strconv.FormatInt(m.ID, 10), []byte(next.Body))
-			}
-			if _, err := tx.Exec("UPDATE monitors SET request_body=? WHERE id=?", sealed, m.ID); err != nil {
-				return err
-			}
-		}
-		m.HasBody = next.Body != ""
-		if old.ID != 0 && !old.SameTarget(next) {
-			return EndOutage(tx, m.ID, r.now())
-		}
-		return nil
-	})
+	err := r.DB.Tx(ctx, func(tx *sql.Tx) error { return r.saveTx(ctx, tx, &m, keep, owner) })
 	if err == nil {
 		*dst = m
 		if r.OnSave != nil {
@@ -334,6 +249,124 @@ func (r *Repo) Save(ctx context.Context, dst *Monitor, keep []string) error {
 		}
 	}
 	return err
+}
+func (r *Repo) saveTx(ctx context.Context, tx *sql.Tx, m *Monitor, keep []string, owner bool) error {
+	m.SkipAAAA = ""
+	m.Headers = slices.Clone(m.Headers)
+	set := &variables.Set{Tx: tx, Box: r.Box, Workspace: m.Workspace}
+	if variables.Has(m.Address()) {
+		m.URLTemplate = m.Address()
+		public, err := address(set, m.URLTemplate, true)
+		if err != nil {
+			return err
+		}
+		m.URL = public
+	}
+
+	var old Monitor
+	if m.ID == 0 {
+		res, err := tx.Exec(`INSERT INTO monitors(workspace_id,name,url,method,every,timeout,expect,keyword,redirects,threshold,cert_days,created)
+				VALUES(?,?,?,?,?,?,?,?,?,?,?,?)`, m.Workspace, m.Name, m.URL, m.Method, m.Every, m.Timeout, m.Expect, m.Keyword, m.Redirects, m.Threshold, m.CertDays, r.now())
+		if err != nil {
+			return err
+		}
+		m.ID, _ = res.LastInsertId()
+		m.Revision = 1
+	} else {
+		var err error
+		old, err = r.load(ctx, tx, m.ID, m.Workspace, true, false)
+		if err != nil {
+			return err
+		}
+		if old.origin() != m.origin() && m.HasBody && m.Body == "" && old.HasBody {
+			if len(keep) > 0 {
+				return errors.Join(ErrReenter, ErrReenterBody)
+			}
+			return ErrReenterBody
+		}
+		m.Paused = old.Paused
+		m.Revision = old.Revision + 1
+		if _, err := tx.Exec(`UPDATE monitors SET revision=revision+1,skip_aaaa='',name=?,url=?,method=?,every=?,timeout=?,expect=?,keyword=?,redirects=?,threshold=?,cert_days=?,
+				domain=CASE WHEN ? THEN domain END WHERE id=?`, m.Name, m.URL, m.Method, m.Every, m.Timeout, m.Expect, m.Keyword,
+			m.Redirects, m.Threshold, m.CertDays, old.Host() == m.Host(), m.ID); err != nil {
+			return err
+		}
+		if old.origin() != m.origin() {
+			tables := []string{"certificates"}
+			if old.Host() != m.Host() {
+				tables = append(tables, "dns", "refreshes")
+			}
+			for _, t := range tables {
+				if _, err := tx.Exec("DELETE FROM "+t+" WHERE monitor_id=?", m.ID); err != nil {
+					return err
+				}
+			}
+		}
+	}
+	for _, h := range old.Headers {
+		for _, k := range keep {
+			if strings.EqualFold(k, h.Name) && !slices.ContainsFunc(m.Headers, func(n Header) bool { return strings.EqualFold(n.Name, h.Name) }) {
+				if old.origin() != m.origin() {
+					return ErrReenter
+				}
+				m.Headers = append(m.Headers, h)
+			}
+		}
+	}
+	slices.SortFunc(m.Headers, func(a, b Header) int { return strings.Compare(strings.ToLower(a.Name), strings.ToLower(b.Name)) })
+	if _, err := tx.Exec("DELETE FROM monitor_headers WHERE monitor_id=?", m.ID); err != nil {
+		return err
+	}
+	for _, h := range m.Headers {
+		if _, err := tx.Exec("INSERT INTO monitor_headers VALUES(?,?,?)", m.ID, h.Name, r.Box.Seal("header", headerRow(m.ID, h.Name), []byte(h.Value))); err != nil {
+			return err
+		}
+	}
+	if _, err := tx.Exec("DELETE FROM monitor_channels WHERE monitor_id=?", m.ID); err != nil {
+		return err
+	}
+	for _, c := range m.Channels {
+		res, err := tx.Exec("INSERT INTO monitor_channels SELECT workspace_id,?,id FROM channels WHERE id=? AND workspace_id=? AND deleted IS NULL", m.ID, c, m.Workspace)
+		if err != nil {
+			return err
+		}
+		if n, _ := res.RowsAffected(); n == 0 {
+			return ErrNotFound
+		}
+	}
+	// Compare the actual payload without exposing a retained secret to the caller.
+	next := *m
+	if next.HasBody && next.Body == "" {
+		next.Body = old.Body
+	}
+	if next.Body != old.Body {
+		var sealed []byte
+		if next.Body != "" {
+			sealed = r.Box.Seal("body", strconv.FormatInt(m.ID, 10), []byte(next.Body))
+		}
+		if _, err := tx.Exec("UPDATE monitors SET request_body=? WHERE id=?", sealed, m.ID); err != nil {
+			return err
+		}
+	}
+	m.HasBody = next.Body != ""
+	if _, err := resolve(set, next, owner); err != nil {
+		return err
+	}
+	if err := set.Bind("monitor", m.ID); err != nil {
+		return err
+	}
+	if _, err := tx.Exec("DELETE FROM monitor_addresses WHERE monitor_id=?", m.ID); err != nil {
+		return err
+	}
+	if m.URLTemplate != "" {
+		if _, err := tx.Exec("INSERT INTO monitor_addresses VALUES(?,?)", m.ID, m.URLTemplate); err != nil {
+			return err
+		}
+	}
+	if old.ID != 0 && (!old.SameTarget(next) || old.URLTemplate != next.URLTemplate) {
+		return EndOutage(tx, m.ID, r.now())
+	}
+	return nil
 }
 
 // EndOutage closes an ongoing outage without a recovery alert.
@@ -347,12 +380,12 @@ func EndOutage(tx *sql.Tx, id, now int64) error {
 func (r *Repo) load(ctx context.Context, tx *sql.Tx, id, workspace int64, secrets, active bool) (Monitor, error) {
 	var m Monitor
 	var sealed []byte
-	err := tx.QueryRowContext(ctx, `SELECT id,workspace_id,name,url,method,every,timeout,expect,keyword,redirects,threshold,cert_days,
-        coalesce(domain,''),paused IS NOT NULL,revision,skip_aaaa,request_body IS NOT NULL,CASE WHEN ?1 THEN request_body END
+	err := tx.QueryRowContext(ctx, `SELECT id,workspace_id,name,url,coalesce((SELECT template FROM monitor_addresses WHERE monitor_id=monitors.id),''),method,every,timeout,expect,keyword,redirects,threshold,cert_days,
+        coalesce(domain,''),paused IS NOT NULL,revision,skip_aaaa,EXISTS(SELECT 1 FROM variable_refs WHERE kind='monitor' AND item=monitors.id),request_body IS NOT NULL,CASE WHEN ?1 THEN request_body END
         FROM monitors WHERE id=?2 AND deleted IS NULL AND
         (CASE WHEN ?3 THEN paused IS NULL ELSE workspace_id=?4 END)`, secrets, id, active, workspace).Scan(
-		&m.ID, &m.Workspace, &m.Name, &m.URL, &m.Method, &m.Every, &m.Timeout, &m.Expect, &m.Keyword, &m.Redirects,
-		&m.Threshold, &m.CertDays, &m.Domain, &m.Paused, &m.Revision, &m.SkipAAAA, &m.HasBody, &sealed)
+		&m.ID, &m.Workspace, &m.Name, &m.URL, &m.URLTemplate, &m.Method, &m.Every, &m.Timeout, &m.Expect, &m.Keyword, &m.Redirects,
+		&m.Threshold, &m.CertDays, &m.Domain, &m.Paused, &m.Revision, &m.SkipAAAA, &m.HasRefs, &m.HasBody, &sealed)
 	if errors.Is(err, sql.ErrNoRows) {
 		return Monitor{}, ErrNotFound
 	}
@@ -424,7 +457,7 @@ type Summary struct {
 
 // List returns dashboard data for a workspace or one selected monitor.
 func (r *Repo) List(ctx context.Context, workspace, id int64) ([]Summary, error) {
-	query := `SELECT id,name,url,method,every,cert_days,coalesce(domain,''),paused IS NOT NULL,
+	query := `SELECT id,name,url,coalesce((SELECT template FROM monitor_addresses WHERE monitor_id=monitors.id),''),method,every,cert_days,coalesce(domain,''),paused IS NOT NULL,
         request_body IS NOT NULL,EXISTS(SELECT 1 FROM monitor_channels WHERE monitor_id=monitors.id)
         FROM monitors WHERE workspace_id=? AND deleted IS NULL`
 	args := []any{workspace}
@@ -443,7 +476,7 @@ func (r *Repo) List(ctx context.Context, workspace, id int64) ([]Summary, error)
 	for rows.Next() {
 		var m Summary
 		m.Workspace = workspace
-		if err := rows.Scan(&m.ID, &m.Name, &m.URL, &m.Method, &m.Every, &m.CertDays, &m.Domain, &m.Paused, &m.HasBody, &m.HasChannel); err != nil {
+		if err := rows.Scan(&m.ID, &m.Name, &m.URL, &m.URLTemplate, &m.Method, &m.Every, &m.CertDays, &m.Domain, &m.Paused, &m.HasBody, &m.HasChannel); err != nil {
 			return nil, err
 		}
 		out = append(out, m)
@@ -484,7 +517,14 @@ func (r *Repo) ActiveOne(ctx context.Context, id int64) (Monitor, error) {
 		return Monitor{}, err
 	}
 	defer tx.Rollback()
-	return r.load(ctx, tx, id, 0, true, true)
+	m, err := r.load(ctx, tx, id, 0, true, true)
+	if err != nil {
+		return Monitor{}, err
+	}
+	if !m.HasRefs {
+		return m, nil
+	}
+	return resolve(&variables.Set{Tx: tx, Box: r.Box, Workspace: m.Workspace}, m, false)
 }
 
 // Delete removes settings, secrets and measurements. The name, incidents and
@@ -502,7 +542,10 @@ func (r *Repo) Delete(ctx context.Context, workspace, id int64) error {
 		if err := EndOutage(tx, id, now); err != nil {
 			return err
 		}
-		for _, t := range []string{"monitor_headers", "monitor_channels", "recent", "trend", "certificates", "dns", "refreshes"} {
+		if _, err := tx.Exec("DELETE FROM variable_refs WHERE kind='monitor' AND item=?", id); err != nil {
+			return err
+		}
+		for _, t := range []string{"monitor_addresses", "monitor_headers", "monitor_channels", "recent", "trend", "certificates", "dns", "refreshes"} {
 			if _, err := tx.Exec("DELETE FROM "+t+" WHERE monitor_id=?", id); err != nil {
 				return err
 			}

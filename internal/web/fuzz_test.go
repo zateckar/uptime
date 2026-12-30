@@ -20,6 +20,9 @@ func FuzzRequests(f *testing.F) {
 	a := newApp(f)
 	admin := a.user("admin", true)
 	ws := a.workspace("A", admin)
+	if admin.post("/w/1/variables/new", "name", "TEST", "value", "sample").Code != 303 {
+		f.Fatal("variable fixture")
+	}
 	m := a.monitor(ws, "Shop", "https://shop.example.com/")
 	ch := alert.Channel{Workspace: ws, Kind: alert.Slack, Name: "Ops", Config: alert.Config{URL: "https://hooks.slack.com/services/T0/B0/x"}}
 	if err := a.Channels.Save(ctx, &ch); err != nil {
@@ -38,7 +41,7 @@ func FuzzRequests(f *testing.F) {
 	}
 	private := len(routes)
 	routes = append(routes, "GET /login", "POST /login", "GET /setup", "POST /setup", "GET /invite/x", "POST /invite/x", "GET /oidc/start", "GET /oidc/callback", "GET /static/x", "GET /x")
-	keys := []string{"name", "url", "expect", "keyword", "hn", "hv", "hs", "channel", "every", "kind", "token", "chat", "role", "email", "invitation", "login", "password", "next", "period", "q", "range", "timezone", "session", "current", "new", "ws", "body", "remove_body"}
+	keys := []string{"name", "url", "expect", "keyword", "hn", "hv", "hs", "channel", "every", "kind", "token", "chat", "role", "email", "invitation", "login", "password", "next", "period", "q", "range", "timezone", "session", "current", "new", "ws", "body", "remove_body", "rules", "secret", "value", "item", "key"}
 	good := map[string]string{"name": "Shop", "url": "https://shop.example.com/", "method": "GET", "every": "60", "timeout": "10", "expect": "200-299", "threshold": "3", "redirects": "5", "cert_days": "14"}
 
 	for i := range routes {

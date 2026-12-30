@@ -1,0 +1,13 @@
+{{define "content"}}<main class="main wide">
+<div class="hd"><h1>Variables</h1>{{if .User.Can 3}}<a class="btn" href="/w/{{.User.Workspace.ID}}/variables/new" data-dialog>Add variable</a>{{end}}</div>
+<p class="empty">Use <code>{{"{{NAME}}"}}</code> in addresses, request headers, bodies and alert channels in this workspace.</p>
+{{if .D}}<div class="scroll"><table class="grid vars"><thead><tr><th>Name</th><th>Value</th><th>Allowed destinations</th><th>Uses</th><th><span class="sr">Actions</span></th></tr></thead><tbody>
+{{range .D}}<tr><td><code>{{.Name}}</code>{{with .Description}}<br><small>{{.}}</small>{{end}}</td>
+<td>{{if .Secret}}<span aria-label="Secret">••••••••</span>{{else}}<code>{{.Value}}</code>{{end}}</td>
+<td>{{if .Secret}}{{if .Rules}}<span class="rules">{{.Rules}}</span>{{else}}Set on first use{{end}}{{else}}—{{end}}</td><td>{{.Uses}}</td>
+<td><button type="button" class="with-js" data-copy="{{.Name}}">Copy reference</button>
+{{if and .Secret $.Reveal}}<button type="button" class="with-js" data-reveal="variable" data-item="{{.ID}}" data-ws="{{$.User.Workspace.ID}}">Reveal</button>{{end}}
+{{if $.User.Can 3}}<a class="btn" href="/w/{{$.User.Workspace.ID}}/variables/{{.ID}}/edit" data-dialog>Edit</a>{{end}}</td></tr>{{end}}
+</tbody></table></div>{{else}}<p class="empty">No variables yet. {{if not (.User.Can 3)}}Ask a workspace owner to add one.{{end}}</p>{{end}}
+{{if and (.User.Can 3) (not .Reveal)}}<p class="empty">Reveal is disabled. Configure MONITOR_REVEAL_KEY_HASH on the server to enable it.</p>{{end}}
+</main>{{end}}

@@ -2,6 +2,8 @@ package web
 
 import (
 	"database/sql"
+	"errors"
+	"monitor/internal/variables"
 	"net/http"
 
 	"monitor/internal/alert"
@@ -46,6 +48,7 @@ func (s *Server) channelsPage(w http.ResponseWriter, r *http.Request, u ctxUser)
 }
 
 type channelFormData struct {
+	Names                       []string
 	WS, ID                      int64
 	Name, Used, Help            string
 	Kind                        int
@@ -83,6 +86,20 @@ func (s *Server) channelFormView(w http.ResponseWriter, r *http.Request, u ctxUs
 			field{Name: "token", Label: "Bot token", Type: "password", Err: errs["token"], Placeholder: secret, Optional: c.ID != 0, Auto: "new-password", Hint: "Stored encrypted."},
 			field{Name: "chat", Label: "Chat", Value: c.Chat, Err: errs["chat"], Hint: "A chat number, such as -1001234567890, or a public channel name starting with @."})
 	}
+	names, err := s.variableNames(r, d.WS)
+	if err != nil {
+		return err
+	}
+	d.Names = names
+	if r.Method == "GET" && c.HasRefs {
+		for i, f := range d.Fields {
+			val := map[string]string{"url": c.URL, "token": c.Token}[f.Name]
+			if variables.Has(val) {
+				d.Fields[i].Type = "text"
+				d.Fields[i].Value = val
+			}
+		}
+	}
 	title := "Add " + c.KindName() + " channel"
 	d.Submit, d.Action, d.Back = "Add channel", sprintf("/w/%d/channels/new", d.WS), sprintf("/w/%d/channels", d.WS)
 	if c.ID != 0 {
@@ -112,10 +129,24 @@ func (s *Server) channelSave(w http.ResponseWriter, r *http.Request, u ctxUser) 
 	if v := r.PostFormValue("token"); v != "" {
 		c.Token = v
 	}
-	if errs := c.Validate(); len(errs) > 0 {
+	errs := c.Validate()
+	for k, value := range map[string]string{"url": c.URL, "chat": c.Chat, "token": c.Token} {
+		if variables.Has(value) {
+			delete(errs, k)
+		}
+	}
+	if len(errs) > 0 {
 		return s.channelFormView(w, r, u, http.StatusUnprocessableEntity, c, errs)
 	}
-	if err := s.Channels.Save(r.Context(), &c); err != nil {
+	if err := s.Channels.SaveAs(r.Context(), &c, u.Can(3)); err != nil {
+		var p variables.Problem
+		if errors.As(err, &p) {
+			key := "url"
+			if c.Kind == alert.Telegram {
+				key = "token"
+			}
+			return s.channelFormView(w, r, u, 422, c, map[string]string{key: p.Error()})
+		}
 		return err
 	}
 	s.flash(w, "Channel saved. Send a test message to check that it works.", true)

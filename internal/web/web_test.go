@@ -349,6 +349,7 @@ func TestIsolationAndRoles(t *testing.T) {
 	a := newApp(t)
 	owner, stranger := a.user("owner", false), a.user("stranger", true)
 	ws, other := a.workspace("A", owner), a.workspace("B", stranger)
+	has(t, owner.post("/w/1/variables/new", "name", "TEST", "value", "sample"), 303)
 	m := a.monitor(ws, "Private shop", "https://shop.example.com/")
 	ch := alert.Channel{Workspace: ws, Kind: alert.Slack, Name: "Ops", Config: alert.Config{URL: "https://hooks.slack.com/services/x"}}
 	a.Channels.Save(ctx, &ch)

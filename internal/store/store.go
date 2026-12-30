@@ -22,7 +22,7 @@ var schema string
 //go:embed v2.sql
 var v2 string
 
-const version = 7
+const version = 8
 
 var ErrWrongKey = errors.New("the encryption key does not match this database. Use the key it was created with")
 
@@ -120,7 +120,20 @@ func (d *DB) init(box *secret.Box) error {
 		}
 		// Older readers assume fixed-width checks and would misread long phases.
 		if v < 7 {
-			_, err := tx.Exec("PRAGMA user_version=7")
+			if _, err := tx.Exec("PRAGMA user_version=7"); err != nil {
+				return err
+			}
+		}
+		if v < 8 {
+			_, err := tx.Exec(`CREATE TABLE variables(
+				id INTEGER PRIMARY KEY AUTOINCREMENT, workspace_id INT NOT NULL REFERENCES workspaces ON DELETE CASCADE,
+				name TEXT NOT NULL, description TEXT NOT NULL, secret INT NOT NULL, rules TEXT NOT NULL, value BLOB NOT NULL,
+				UNIQUE(workspace_id,name));
+			CREATE TABLE variable_refs(variable_id INT REFERENCES variables ON DELETE CASCADE, kind TEXT, item INT,
+				PRIMARY KEY(kind,item,variable_id)) WITHOUT ROWID;
+			CREATE INDEX variable_usage ON variable_refs(variable_id);
+			CREATE TABLE monitor_addresses(monitor_id INTEGER PRIMARY KEY REFERENCES monitors ON DELETE CASCADE, template TEXT NOT NULL);
+			PRAGMA user_version=8;`)
 			return err
 		}
 		return nil

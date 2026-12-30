@@ -13,6 +13,7 @@ import (
 	"monitor/internal/monitors"
 	"monitor/internal/secret"
 	"monitor/internal/store"
+	"monitor/internal/variables"
 )
 
 const (
@@ -28,6 +29,7 @@ type Config struct {
 }
 
 type Channel struct {
+	HasRefs       bool
 	ID, Workspace int64
 	Kind          int
 	Name          string
@@ -83,11 +85,11 @@ type Channels struct {
 
 func row(id int64) string { return strconv.FormatInt(id, 10) }
 
-const channelSQL = `SELECT id,workspace_id,kind,name,config,(SELECT count(*) FROM monitor_channels mc WHERE mc.channel_id=channels.id) FROM channels WHERE `
+const channelSQL = `SELECT id,workspace_id,kind,name,config,EXISTS(SELECT 1 FROM variable_refs WHERE kind='channel' AND item=channels.id),(SELECT count(*) FROM monitor_channels mc WHERE mc.channel_id=channels.id) FROM channels WHERE `
 
 func (s *Channels) scan(r interface{ Scan(...any) error }) (c Channel, err error) {
 	var sealed []byte
-	if err = r.Scan(&c.ID, &c.Workspace, &c.Kind, &c.Name, &sealed, &c.Monitors); err != nil || sealed == nil {
+	if err = r.Scan(&c.ID, &c.Workspace, &c.Kind, &c.Name, &sealed, &c.HasRefs, &c.Monitors); err != nil || sealed == nil {
 		return
 	}
 	plain, err := s.Box.Open("channel", row(c.ID), sealed)
@@ -122,27 +124,82 @@ func (s *Channels) Get(ctx context.Context, workspace, id int64) (Channel, error
 }
 
 func (s *Channels) Save(ctx context.Context, c *Channel) error {
+	return s.SaveAs(ctx, c, false)
+}
+func (s *Channels) SaveAs(ctx context.Context, c *Channel, owner bool) error {
+	return s.DB.Tx(ctx, func(tx *sql.Tx) error { return s.saveTx(tx, c, owner) })
+}
+func (s *Channels) saveTx(tx *sql.Tx, c *Channel, owner bool) error {
+	set := &variables.Set{Tx: tx, Box: s.Box, Workspace: c.Workspace}
+	if c.Templated() {
+		if _, err := resolve(set, *c, owner); err != nil {
+			return err
+		}
+	}
 	plain, err := json.Marshal(c.Config)
 	if err != nil {
 		return err
 	}
-	return s.DB.Tx(ctx, func(tx *sql.Tx) error {
-		if c.ID == 0 {
-			res, err := tx.Exec("INSERT INTO channels(workspace_id,kind,name) VALUES(?,?,?)", c.Workspace, c.Kind, c.Name)
-			if err != nil {
-				return err
-			}
-			c.ID, _ = res.LastInsertId()
-		}
-		res, err := tx.Exec("UPDATE channels SET name=?,config=? WHERE id=? AND workspace_id=? AND deleted IS NULL", c.Name, s.Box.Seal("channel", row(c.ID), plain), c.ID, c.Workspace)
+	if c.ID == 0 {
+		res, err := tx.Exec("INSERT INTO channels(workspace_id,kind,name) VALUES(?,?,?)", c.Workspace, c.Kind, c.Name)
 		if err != nil {
 			return err
 		}
-		if n, _ := res.RowsAffected(); n == 0 {
-			return monitors.ErrNotFound
+		c.ID, _ = res.LastInsertId()
+	}
+	res, err := tx.Exec("UPDATE channels SET name=?,config=? WHERE id=? AND workspace_id=? AND deleted IS NULL", c.Name, s.Box.Seal("channel", row(c.ID), plain), c.ID, c.Workspace)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return monitors.ErrNotFound
+	}
+	c.HasRefs = len(set.Used) > 0
+	return set.Bind("channel", c.ID)
+}
+
+func (c Channel) Templated() bool {
+	return variables.Has(c.URL) || variables.Has(c.Token) || variables.Has(c.Chat)
+}
+
+func resolve(set *variables.Set, c Channel, owner bool) (Channel, error) {
+	for _, field := range []*string{&c.URL, &c.Token, &c.Chat} {
+		value, err := set.Expand(*field, 16384, nil)
+		if err != nil {
+			return Channel{}, err
 		}
-		return nil
-	})
+		*field = value
+	}
+	if len(c.Validate()) > 0 {
+		return Channel{}, variables.Problem("Check the channel settings and variable formats.")
+	}
+	if err := set.Authorize(nil, c.KindName(), owner); err != nil {
+		return Channel{}, err
+	}
+	return c, nil
+}
+
+func (s *Channels) resolved(ctx context.Context, c Channel) (Channel, error) {
+	tx, err := s.DB.R.BeginTx(ctx, nil)
+	if err != nil {
+		return Channel{}, err
+	}
+	defer tx.Rollback()
+	current, err := s.scan(tx.QueryRow(channelSQL+"workspace_id=? AND id=? AND deleted IS NULL", c.Workspace, c.ID))
+	if err != nil {
+		return Channel{}, err
+	}
+	return resolve(&variables.Set{Tx: tx, Box: s.Box, Workspace: c.Workspace}, current, false)
+}
+
+func (s *Channels) Rebind(tx *sql.Tx, ws, id int64, old, name string) error {
+	c, err := s.scan(tx.QueryRow(channelSQL+"workspace_id=? AND id=? AND deleted IS NULL", ws, id))
+	if err != nil {
+		return err
+	}
+	rename := strings.NewReplacer(variables.Ref(old), variables.Ref(name))
+	c.URL, c.Token, c.Chat = rename.Replace(c.URL), rename.Replace(c.Token), rename.Replace(c.Chat)
+	return s.saveTx(tx, &c, true)
 }
 
 // Delete erases the secrets and stops pending alerts. The name stays, because
@@ -155,6 +212,9 @@ func (s *Channels) Delete(ctx context.Context, workspace, id, now int64) error {
 		}
 		if n, _ := res.RowsAffected(); n == 0 {
 			return monitors.ErrNotFound
+		}
+		if _, err := tx.Exec("DELETE FROM variable_refs WHERE kind='channel' AND item=?", id); err != nil {
+			return err
 		}
 		if _, err := tx.Exec("DELETE FROM monitor_channels WHERE channel_id=?", id); err != nil {
 			return err

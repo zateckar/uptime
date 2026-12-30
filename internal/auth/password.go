@@ -250,6 +250,18 @@ func (a *Auth) Login(ctx context.Context, login, password, address, device strin
 	return a.User(ctx, id)
 }
 
+// AllowReveal limits failed attempts across all of this owner's workspaces.
+func (a *Auth) AllowReveal(id int64, address string, valid bool) bool {
+	limits := []limit{{fmt.Sprintf("reveal user %d", id), 10}, {"reveal address " + address, 30}}
+	if !a.attempt(limits...) {
+		return false
+	}
+	if valid {
+		a.forgive(limits...)
+	}
+	return true
+}
+
 // AllowAnonymous limits other requests of people who are not signed in.
 func (a *Auth) AllowAnonymous(address string) bool {
 	return a.attempt(limit{"anonymous " + address, maxAnonymous})

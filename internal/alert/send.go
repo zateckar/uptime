@@ -82,6 +82,14 @@ func (m message) text(now time.Time) string {
 
 // send posts a plain-text message. Errors never contain the channel's secrets.
 func (o *Outbox) send(ctx context.Context, c Channel, text string) Outcome {
+	templated := c.HasRefs
+	if templated {
+		var err error
+		c, err = o.resolved(ctx, c)
+		if err != nil {
+			return Outcome{Permanent: true, Error: "Channel variables could not be resolved"}
+		}
+	}
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
 	target, body := c.URL, map[string]any{}
@@ -108,6 +116,9 @@ func (o *Outbox) send(ctx context.Context, c Channel, text string) Outcome {
 			err = ue.Err
 		}
 		msg := redact(c, err.Error())
+		if templated {
+			msg = "Delivery failed"
+		}
 		if ctx.Err() != nil {
 			msg = "No response within 10 seconds"
 		}
@@ -142,7 +153,7 @@ func (o *Outbox) send(ctx context.Context, c Channel, text string) Outcome {
 		return out
 	}
 	out.Error = fmt.Sprintf("%s answered with status %d", c.KindName(), resp.StatusCode)
-	if detail != "" && !strings.HasPrefix(detail, "<") {
+	if !templated && detail != "" && !strings.HasPrefix(detail, "<") {
 		out.Error += ": " + clip(redact(c, detail), 150)
 	}
 	out.Permanent = resp.StatusCode >= 300 && resp.StatusCode < 500 && resp.StatusCode != 408 && resp.StatusCode != 429

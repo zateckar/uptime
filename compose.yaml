@@ -7,6 +7,7 @@ services:
     environment:
       MONITOR_HOST: ${MONITOR_HOST:?Set MONITOR_HOST in the file .env}
       MONITOR_KEY_FILE: /run/secrets/monitor_key
+      MONITOR_REVEAL_KEY_HASH: "${MONITOR_REVEAL_KEY_HASH:-}"
       MONITOR_TRUSTED_PROXIES: 172.31.250.2/32 # Caddy, below
       MONITOR_DNS: ${MONITOR_DNS:-auto}
       MONITOR_DNS_CACHE_TTL: "${MONITOR_DNS_CACHE_TTL:-5m}"

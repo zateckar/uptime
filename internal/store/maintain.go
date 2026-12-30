@@ -117,6 +117,7 @@ func verify(ctx context.Context, path string, box *secret.Box) error {
 // secrets lists every encrypted column: its purpose, and the expressions for
 // its key and for the row name it is bound to.
 var secrets = []struct{ purpose, table, column, key, row string }{
+	{"variable", "variables", "value", "id", "workspace_id||'/'||id||'/'||CASE WHEN secret THEN 'true' ELSE 'false' END"},
 	{"password", "users", "pw", "id", "id"},
 	{"header", "monitor_headers", "value", "monitor_id||'/'||name", "monitor_id||'/'||lower(name)"},
 	{"body", "monitors", "request_body", "id", "id"},

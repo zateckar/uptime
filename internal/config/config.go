@@ -2,7 +2,9 @@
 package config
 
 import (
+	"crypto/sha256"
 	"encoding/base64"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"net/netip"
@@ -20,6 +22,7 @@ type Config struct {
 	URL         *url.URL // address people open, from MONITOR_HOST
 	Listen, DB  string
 	Key         []byte
+	RevealHash  []byte
 	AllowCIDRs  []netip.Prefix // internal ranges that may be monitored
 	Proxies     []netip.Prefix // proxies whose X-Forwarded-For is believed
 	OIDC        *OIDC          // nil when single sign-on is off
@@ -68,6 +71,18 @@ func Load(getenv func(string) string) (Config, error) {
 
 	if c.Key, err = ReadKey(getenv, "MONITOR_KEY"); err != nil {
 		return c, err
+	}
+	verifier, err := value(getenv, "MONITOR_REVEAL_KEY_HASH")
+	if err != nil {
+		return c, err
+	}
+	if verifier != "" {
+		c.RevealHash, err = hex.DecodeString(verifier)
+		own := sha256.Sum256([]byte(base64.StdEncoding.EncodeToString(c.Key)))
+		empty := sha256.Sum256(nil)
+		if err != nil || len(c.RevealHash) != sha256.Size || strings.EqualFold(verifier, hex.EncodeToString(empty[:])) || strings.EqualFold(verifier, hex.EncodeToString(own[:])) {
+			return c, errors.New("MONITOR_REVEAL_KEY_HASH must be the SHA-256 hex digest of a separate random key")
+		}
 	}
 	if c.AllowCIDRs, err = ranges(getenv, "MONITOR_ALLOW_CIDRS"); err != nil {
 		return c, err

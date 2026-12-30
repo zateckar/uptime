@@ -10,11 +10,13 @@ import (
 
 	"monitor/internal/alert"
 	"monitor/internal/monitors"
+	"monitor/internal/variables"
 )
 
 type headerRow struct {
-	Name   string
-	Stored bool
+	Template string
+	Name     string
+	Stored   bool
 }
 
 type channelBox struct {
@@ -23,6 +25,8 @@ type channelBox struct {
 }
 
 type monitorFormData struct {
+	BodyTemplate                string
+	Names                       []string
 	WS, ID                      int64
 	Name                        string
 	Rows                        [][]field
@@ -40,17 +44,21 @@ func (s *Server) monitorForm(w http.ResponseWriter, r *http.Request, u ctxUser) 
 	m.Workspace = u.Workspace.ID
 	if r.PathValue("id") != "" {
 		var err error
-		if m, err = s.Repo.Get(r.Context(), u.Workspace.ID, pathID(r, "id"), false); err != nil {
+		if m, err = s.Repo.Get(r.Context(), u.Workspace.ID, pathID(r, "id"), true); err != nil {
 			return err
 		}
 	}
-	v := url.Values{"name": {m.Name}, "url": {m.URL}, "method": {m.Method}, "expect": {m.Expect}, "keyword": {m.Keyword}}
+	v := url.Values{"name": {m.Name}, "url": {m.Address()}, "method": {m.Method}, "expect": {m.Expect}, "keyword": {m.Keyword}}
 	for k, n := range map[string]int{"every": m.Every, "timeout": m.Timeout, "redirects": m.Redirects, "threshold": m.Threshold, "cert_days": m.CertDays} {
 		v.Set(k, strconv.Itoa(n))
 	}
 	var hs []headerRow
 	for _, h := range m.Headers {
-		hs = append(hs, headerRow{h.Name, true})
+		row := headerRow{Name: h.Name, Stored: true}
+		if m.HasRefs && variables.Has(h.Value) {
+			row.Template = h.Value
+		}
+		hs = append(hs, row)
 	}
 	return s.monitorFormView(w, r, u, http.StatusOK, m, v, hs, nil)
 }
@@ -67,7 +75,7 @@ func (s *Server) monitorFormView(w http.ResponseWriter, r *http.Request, u ctxUs
 	for _, x := range monitors.Methods {
 		method.Options = append(method.Options, option{x, x, x == v.Get("method")})
 	}
-	address := f("url", "Address", "url", "", 0, 0)
+	address := f("url", "Address", "text", "", 0, 0)
 	address.Placeholder = "https://"
 	keyword := f("keyword", "Response contains", "", "", 0, 0)
 	keyword.Placeholder, keyword.Optional = "Optional", true
@@ -78,6 +86,13 @@ func (s *Server) monitorFormView(w http.ResponseWriter, r *http.Request, u ctxUs
 		{f("expect", "Expected status", "", "Example 200-299,404", 0, 0), keyword, f("threshold", "Consecutive failures", "number", "Before opening an incident", 1, 20)},
 		{f("redirects", "Maximum redirects", "number", "0 disables redirects", 0, 10), f("cert_days", "Certificate warning (days)", "number", "Before expiry", 1, 90)},
 	}}
+	d.Names, err = s.variableNames(r, d.WS)
+	if err != nil {
+		return err
+	}
+	if r.Method == "GET" && m.HasRefs && variables.Has(m.Body) {
+		d.BodyTemplate = m.Body
+	}
 	d.StoredBody, d.RemoveBody, d.BodyErr = m.HasBody, v.Has("remove_body"), errs["body"]
 	d.ShowHeaders = d.HeadersErr != ""
 	for _, h := range hs {
@@ -137,7 +152,7 @@ func (s *Server) monitorSave(w http.ResponseWriter, r *http.Request, u ctxUser) 
 			continue
 		}
 		was := strings.EqualFold(stored[i], name)
-		rows = append(rows, headerRow{name, was})
+		rows = append(rows, headerRow{Name: name, Stored: was})
 		switch {
 		case values[i] != "":
 			m.Headers = append(m.Headers, monitors.Header{Name: name, Value: values[i]})
@@ -159,7 +174,11 @@ func (s *Server) monitorSave(w http.ResponseWriter, r *http.Request, u ctxUser) 
 		errs["headers"] = headerErr
 	}
 	if len(errs) == 0 {
-		err := s.Repo.Save(r.Context(), &m, keep)
+		err := s.Repo.SaveAs(r.Context(), &m, keep, u.Can(3))
+		var problem variables.Problem
+		if errors.As(err, &problem) {
+			errs["url"] = problem.Error()
+		}
 		if errors.Is(err, monitors.ErrReenter) {
 			errs["headers"], retype = monitors.ErrReenter.Error(), false
 		}

@@ -22,6 +22,7 @@ import (
 
 	"monitor/internal/check"
 	"monitor/internal/monitors"
+	"monitor/internal/variables"
 )
 
 const maxBody = 2 << 20
@@ -136,6 +137,11 @@ func (p *Prober) follow(ctx context.Context, m monitors.Monitor, res *Result) (u
 		if err != nil || hop >= m.Redirects || to.Hostname() == "" || to.User != nil || !monitors.ValidPort(to.Port()) ||
 			(to.Scheme != "https" && (to.Scheme != "http" || u.Scheme == "https")) {
 			return 0, failure(check.CodeRedirect)
+		}
+		for _, rules := range m.SecretRules {
+			if monitors.Origin(to) != monitors.Origin(u) || !variables.Allowed(rules, to) {
+				return 0, failure(check.CodeRedirect)
+			}
 		}
 		if s := resp.StatusCode; (s == 301 || s == 302 || s == 303) && method != "HEAD" {
 			method = "GET"

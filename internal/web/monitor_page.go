@@ -225,7 +225,7 @@ func (s *Server) monitorPage(w http.ResponseWriter, r *http.Request, u ctxUser) 
 	for _, m := range list {
 		cs := recent[m.ID]
 		st := engine.StateOf(m.Paused, open[m.ID], len(cs) > 0)
-		t := tile{ID: m.ID, Name: m.Name, URL: m.URL, Link: link(m.ID, rg.Name), State: stateView(st), checks: cs, Paused: m.Paused, loc: u.Location(), order: int(st) * 2}
+		t := tile{ID: m.ID, Name: m.Name, URL: m.Address(), Link: link(m.ID, rg.Name), State: stateView(st), checks: cs, Paused: m.Paused, loc: u.Location(), order: int(st) * 2}
 		t.Health = t.State.Class
 		t.Availability = "–"
 		if bs, ok := coverage[m.ID]; ok {
