@@ -26,10 +26,10 @@ func TestChartActualSpan(t *testing.T) {
 	a.record(m, 200)
 	a.now += 3600 - 120
 	for _, tc := range []struct{ rg, interval, start string }{
-		{"30d", "6 hours", "1090.6"}, {"90d", "24 hours", "1091.5"},
+		{"30d", "1 hour", "1090.6"}, {"90d", "3 hours", "1091.5"},
 	} {
-		w := c.get("/w/1/monitors/1?r=" + tc.rg)
-		has(t, w, 200, "grouped by "+tc.interval, "15 Jan 08:01:37–09:01:37 UTC · 2 checks", `class="p95" d="M`+tc.start+" ", `class="ph f0" d="M`+tc.start+" ")
+		w := c.get("/w/1/monitors/1?static=1&r=" + tc.rg)
+		has(t, w, 200, "grouped by "+tc.interval, "15 Jan 08:01:37–09:00:00 UTC · 2 checks", `class="p95" d="M`+tc.start+" ", `class="ph f0" d="M`+tc.start+" ")
 		if tc.rg == "90d" {
 			has(t, w, 200, `class="sample"`)
 		}
@@ -38,7 +38,7 @@ func TestChartActualSpan(t *testing.T) {
 	other := a.monitor(ws, "New", "https://new.example.org")
 	a.record(other, 200)
 	a.now -= 60
-	has(t, c.get("/w/1/monitors/2?r=90d"), 200, `class="sample"`, "1 check · 95th percentile", "<dd>–</dd>")
+	has(t, c.get("/w/1/monitors/2?static=1&r=90d"), 200, `class="sample"`, "1 check · 95th percentile", "<dd>–</dd>")
 }
 
 func TestTimedCompressedPage(t *testing.T) {
@@ -158,7 +158,7 @@ func TestLiveFragments(t *testing.T) {
 	}
 	a.now++
 	w = c.live(path, key)
-	has(t, w, 200, "data-live=\"chart\"")
+	has(t, w, 204)
 	lacks(t, w, "data-live=\"tiles\"", "<footer")
 	other := a.user("other", false)
 	has(t, other.live(path, "switch"), 404)
@@ -193,7 +193,7 @@ func TestLiveInputs(t *testing.T) {
 	lacks(t, w, "<main", `class="tiles"`)
 
 	a.record(m, 200)
-	has(t, poll(), 200, `class="trend"`, `class="tiles"`)
+	has(t, poll(), 200, `class="series"`, `class="tiles"`)
 	// Neither the selected monitor nor the clock changes. Only the sidebar
 	// should update, even when the second check leaves its status green.
 	for range 2 {
@@ -207,6 +207,6 @@ func TestLiveInputs(t *testing.T) {
 		has(t, poll(), 204)
 	}
 	a.exec("UPDATE users SET tz='Europe/Prague'")
-	has(t, poll(), 200, `class="trend"`, "09:01 Passed", "Updated 09:04")
+	has(t, poll(), 200, `class="series"`, "09:01 Passed", "Updated 09:04")
 	has(t, poll(), 204)
 }

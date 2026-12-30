@@ -62,12 +62,15 @@ table { border-collapse: collapse; font-variant-numeric: tabular-nums; } th { te
 .tile[hidden] { display: none; } .tile b { font-weight: 400; font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; } .tile:hover { background: #eef3f7; } .tile:focus-visible { outline-offset: -2px; }
 .tile[aria-current] { background: var(--accent); color: #fff; } .tile[aria-current] .st { color: #fff; } .tile[aria-current]:focus-visible { outline-color: #fff; outline-offset: -3px; }
 .tile-status { display: flex; align-items: center; gap: 6px; }
-.availability { display: inline-block; min-width: 66px; padding: 1px 6px; border-radius: 12px; background: #dce0e3; color: #14171a; font: bold 11px/16px Tahoma, "Segoe UI", sans-serif; font-variant-numeric: tabular-nums; text-align: center; }
-.availability.up { background: #5dde92; }
-.availability.down, .availability.failing { background: #ff847b; }
+.tile { --beat-up: #7fb591; --beat-down: var(--out); --beat-off: #cdd1ca; }
+.tile[aria-current] { --beat-up: #a9d6b7; --beat-down: #ff6a5c; --beat-off: #6f97ba; }
+.availability { min-width: 52px; padding: 0 4px; background: var(--beat-off); color: var(--ink); font-size: 11px; line-height: 15px; font-variant-numeric: tabular-nums; text-align: center; }
+.availability.up { background: var(--beat-up); }
+.availability.down, .availability.failing { background: var(--beat-down); color: #fff; }
+.tile[aria-current] .availability { color: #080e13; }
 .beat { grid-column: 1 / -1; display: block; width: 100%; height: 14px; }
-.beat .ok { fill: #7fb591; } .beat .no { fill: var(--out); } .beat .off { fill: #cdd1ca; } .beat g:hover rect { fill: var(--ink); }
-.tile[aria-current] .ok { fill: #a9d6b7; } .tile[aria-current] .no { fill: #ff6a5c; } .tile[aria-current] .off { fill: #6f97ba; } .tile[aria-current] g:hover rect { fill: #fff; }
+.beat .ok { fill: var(--beat-up); } .beat .no { fill: var(--beat-down); } .beat .off { fill: var(--beat-off); } .beat g:hover rect { fill: var(--ink); }
+.tile[aria-current] g:hover rect { fill: #fff; }
 
 .main { overflow: auto; padding: 10px 14px 14px; } .main > * { max-width: 1240px; }
 .main.wide > .win { max-width: 620px; }
@@ -85,6 +88,24 @@ h1, .win, .empty, .note { overflow-wrap: anywhere; }
 .p0 { background: var(--p0); } .p1 { background: var(--p1); } .p2 { background: var(--p2); } .p3 { background: var(--p3); } .p4 { background: var(--p4); } .p5 { background: var(--p5); }
 .well { container-type: inline-size; background: var(--bg); border: 1px solid; border-color: var(--sunken); padding: 2px; overflow-x: auto; } .well .empty { padding: 40px 16px; }
 .trend { display: block; margin: 0 10px 0 48px; width: calc(100% - 58px); height: clamp(180px, 21cqw, 254px); overflow: visible; }
+.plot-tools { display:flex; align-items:center; justify-content:flex-end; padding: 1px 8px; min-height: 25px; gap:8px; font-size:11px; color:var(--mute); font-variant-numeric:tabular-nums; }
+.plot-tools output { color:var(--ink); text-align:right; }
+.plot-tools button { white-space:nowrap; padding:1px 6px; }
+.well .trend.interactive { margin-top:5px; cursor:crosshair; touch-action:pan-y; user-select:none; }
+.interactive .selection { fill:var(--accent); opacity:.18; }
+.interactive .cursor { stroke:var(--ink); opacity:.55; pointer-events:none; }
+.interactive path { pointer-events:none; }
+.response .seg { flex-wrap:wrap; max-width:100%; }
+.response .raw-label, .response.drilled .group-label, .response.drilled [data-live=metrics], .response.drilled [data-live=legacy] { display:none; }
+.response.drilled .raw-label { display:inline; }
+@container (max-width:740px) { .plot-tools { min-height: 34px; } }
+@container (max-width:400px) { .plot-tools { min-height: 44px; } }
+@media (max-width: 930px) {
+  .response nav[data-live=ranges] { display:grid; grid-template-columns: repeat(3,1fr); }
+  .response nav[data-live=ranges] a:nth-child(n+4) { border-top: 1px solid var(--line); }
+  .response nav[data-live=ranges] a:nth-child(4) { border-left: none; }
+  .response .seg a { text-align:center; white-space:nowrap; }
+}
 .plot { pointer-events: none; }
 .plot .out, .plot .near { pointer-events: all; }
 .plot path, .plot line { vector-effect: non-scaling-stroke; }

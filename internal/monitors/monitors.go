@@ -211,9 +211,10 @@ func (m Monitor) IsIP() bool {
 }
 
 type Repo struct {
-	DB  *store.DB
-	Box *secret.Box
-	Now func() time.Time
+	OnSave func(Monitor)
+	DB     *store.DB
+	Box    *secret.Box
+	Now    func() time.Time
 }
 
 func (r *Repo) now() int64 {
@@ -326,6 +327,9 @@ func (r *Repo) Save(ctx context.Context, dst *Monitor, keep []string) error {
 	})
 	if err == nil {
 		*dst = m
+		if r.OnSave != nil {
+			r.OnSave(m)
+		}
 	}
 	return err
 }

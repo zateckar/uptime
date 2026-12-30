@@ -81,8 +81,8 @@ Dockerfile
 
 ## 4. How a check works
 
-1. **DNS.** Resolve the host, then check every address against the network policy.
-2. **TCP.** Dial the exact address that was checked. The name is never resolved twice, which closes DNS rebinding.
+1. **DNS.** Resolve the host or reuse an unexpired answer. Check every address against the network policy on each use.
+2. **TCP.** Dial the exact numeric address that was checked. If all cached addresses fail, invalidate the entry and retry once after resolving and validating the new addresses. This happens before sending any HTTP request.
 3. **TLS.** Capture the certificate and verify it inside the handshake. An expired or untrusted certificate is still recorded, but no request or header is sent.
 4. **Request.** TTFB runs from request written to first response byte.
 5. **Download.** Read at most 2 MiB, then test the status range and keyword.
@@ -118,16 +118,16 @@ Every check opens a new connection, so all phases are real. One timeout covers t
 
 | Data | Format | Kept |
 |---|---|---|
-| Recent checks | 16 bytes each, packed into one row per monitor and hour | 25 hours |
-| 7-day trend | one row per 2 hours | 7 days |
-| 30-day trend | one row per 6 hours | 30 days |
-| 90-day trend | one row per day | 90 days |
+| Recent checks | 16 bytes each, packed into one row per monitor and hour | 7 days |
+| 7-day trend | 15-minute groups computed from recent checks | 7 days |
+| 30-day trend | one row per hour | 30 days |
+| 90-day trend | one row per 3 hours | 90 days |
 | Outages below the alert threshold | one small row each | 90 days |
 | **Incidents and alerts** | one small row each | **indefinitely** |
 
 **A recent check** is eight 16-bit numbers: second within the hour, DNS, TCP, TLS, TTFB, download, redirect time, and the status or error code. It feeds the heartbeats and the 24-hour graph.
 
-**A trend row** holds the number of checks, the number that failed, and the phase times of one real check: the one at the 95th percentile of successful checks in that period. Its phases therefore add up exactly to the 95th percentile shown. Each row is computed from the raw checks before they expire, so the value is exact, and no histograms are stored. A 95th percentile across a whole range cannot be derived from these rows, so the page shows the highest one instead.
+**A trend row** holds check and failure counts plus three successful checks selected by total duration at nearest-rank p50, p95 and maximum. The 48-byte payload stores three packed checks with second offsets relative to the UTC group start. Each representative preserves its timestamp, status and phases. New tiers use the existing blob column. Older p95-only groups remain readable until expiry when finer data is incomplete. Other metrics show gaps for these periods.
 
 The graph reads saved periods first and only decodes recent checks for the remaining periods. Groups use UTC boundaries. Readouts show the period in the user's time zone, clipped at the monitor's first check and the current time. The same start time limits the availability calculation.
 
@@ -138,7 +138,7 @@ The graph reads saved periods first and only decodes recent checks for the remai
 | | Size |
 |---|---|
 | Earlier proposal (7 days of rows, hourly histograms) | 70.6 MB |
-| **This design: recent checks and all trends** | **4.0 MB** |
+| **This design: recent checks and all trends** | **29.16 MiB** |
 | Added by 10,000 incidents with 40,000 alerts | 2.1 MB |
 
 Measurements stop growing after 90 days. Only incidents and alerts keep growing, at about 225 bytes per incident with four alerts.
@@ -151,7 +151,8 @@ Measurements stop growing after 90 days. Only incidents and alerts keep growing,
 
 ## 7. DNS and domain registration
 
-- **DNS snapshot** includes A, AAAA, CNAME, NS, MX, TXT, resolver and lookup time. A successful snapshot is due again after 24 hours. A failed or partial lookup retains the previous complete answer and is due again after five minutes. The worker checks for due jobs at startup and a minute after each batch, and wakes on saves or manual requests. The ordinary HTTP probe still resolves the host on every check. Go's resolver does not expose TTLs.
+- **DNS snapshot** includes A, AAAA, CNAME, NS, MX, TXT, resolver and lookup time. A successful snapshot is due again after 24 hours. A failed or partial lookup retains the previous complete answer and is due again after five minutes. The worker checks for due jobs at startup and a minute after each batch, and wakes on saves or manual requests.
+- **HTTP probe DNS** uses a separate in-memory cache of up to 2,048 entries scoped to the workspace, hostname and address family policy. Concurrent misses share a lookup. Go's resolver does not expose record TTLs. The configured lifetime defaults to five minutes and zero disables reuse. Up to eight background workers refresh active entries after 80% of that lifetime. Failed refreshes never extend expiry. The DNS panel displays the latest actual lookup separately from the daily snapshot and chart timing.
 - **Manual refresh** uses editor-only POSTs on active monitors and the existing background workers. Each monitor has separate DNS and domain cooldowns of five minutes. Known registered domains share the domain cooldown within a workspace. Manual requests bypass the usual lookup interval. Registry discovery still uses the cached IANA list.
 - **RDAP:** server found through the IANA bootstrap file, cached 24 h with backoff after errors. The registered domain is found by asking for parent names, so no public-suffix list is needed.
 - **Limit:** not every registry publishes RDAP. The current IANA file includes `.com`, `.org` and `.cz`, but not **`.de`, `.io` or `.eu`**. Those show "Registry does not publish RDAP". WHOIS is not used as a fallback.
@@ -214,15 +215,15 @@ Design F: a Windows admin-console look with the Task Manager layout.
 - **Workspace pages:** Monitors, Incidents and alerts, Alert channels, Members.
 - **Monitor list:** name, state and a heartbeat of the last 30 checks. Beats are equal in size: pale green for passed, strong red for failed, grey while paused. The state is always written beside them, so colour is not the only cue. Hovering a beat shows its time and result. Problems sort first.
 - **Monitor page:** one page without tabs: response-time graph; Certificate, Domain and DNS beside availability and downtime; then incidents and alerts.
-- **Response-time graph:** a line for the 95th percentile of each period, over pale layers showing its DNS, TCP, TLS, TTFB and download share. An outage is a red mark across the full height, as wide as it lasted and at least 3 px; no response time is drawn under it. If a monitor follows redirects, their time is a sixth, grey layer.
+- **Response-time graph:** individual checks for 1, 6 and 24 hours (default 24), or a line for the selected statistic in each longer period, over pale layers showing its DNS, TCP, TLS, TTFB and download share. An outage is a red mark across the full height, as wide as it lasted and at least 3 px; no response time is drawn under it. If a monitor follows redirects, their time is a sixth, grey layer.
 - **Certificate, Domain and DNS** show validity or resolution status in the closed row. Earlier details retained after a failure are marked stale. Expanding a section shows the last successful check, when known.
 - **Workspaces and Account** carry the selected workspace in the `ws` query parameter. Navigation uses the user's current memberships and falls back to the first membership if necessary. Access to workspace routes is checked independently.
 - **Incidents and alerts:** one list. Each alert sits under the incident or expiry warning that caused it, with attempts, result and next retry. This is the delivery log.
 - **No results table.** Individual results are still stored, and appear as heartbeats.
 
-Pages are complete HTML with real URLs and forms. One hand-written `app.js`, target under 3 KB, refreshes live regions every 15 s, opens edit forms in a dialog and adds optional keyboard navigation. Chart readouts and collapsed sections need no JavaScript. A successful dialog POST returns a 204 with the destination in `Location`, so the browser loads it only once. Ordinary forms keep the 303 redirect.
+Pages are complete HTML with real URLs and forms. One hand-written `app.js`, target under 3 KB, refreshes live regions every 15 s, opens edit forms in a dialog and adds optional keyboard navigation. Monitor pages load a separate versioned `chart.js`. It draws compact numeric series with reusable SVG paths, keeps the peak per pixel and retains every sample for inspection. Dragging to a window of up to 24 hours in the retained week loads individual checks through the workspace-scoped monitor route with `samples=1&from=…&to=…`. A linked static SVG view supports browsers without JavaScript. A successful dialog POST returns a 204 with the destination in `Location`, so the browser loads it only once. Ordinary forms keep the 303 redirect.
 
-Selecting a monitor requests its detail alone. On refresh the browser sends the previous versions in `X-Live`. After checking access, the server reads fresh data and compares the template inputs for the detail, sidebar and footer separately. Only changed sections run their templates and draw their SVGs. If all inputs match, the response is an empty 204. A populated chart moves with the clock even between checks. Polling pauses in hidden tabs and while editing. No rendered pages or per-tab state are stored on the server.
+Selecting a monitor requests its detail alone. On refresh the browser sends the previous versions in `X-Live`. After checking access, the server reads fresh data and compares the template inputs for the detail, sidebar and footer separately. Only changed sections run their templates. If all inputs match, the response is an empty 204. The chart version excludes clock ticks. The browser sends the series key and last timestamp in `X-Chart` to refresh the leading edge and changed tail while preserving the SVG and zoom. Polling pauses in hidden tabs and while editing. No rendered pages or per-tab state are stored on the server.
 
 Versioned static assets are immutable. Private HTML uses `no-store`. On authenticated HTML GETs, the `app` entry in `Server-Timing` measures server work through rendering and compression, before writing the response. Run `go test ./internal/web -run '^$' -bench BenchmarkPages -benchmem` to measure the signed-in handler without network latency.
 

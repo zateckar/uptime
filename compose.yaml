@@ -9,6 +9,8 @@ services:
       MONITOR_KEY_FILE: /run/secrets/monitor_key
       MONITOR_TRUSTED_PROXIES: 172.31.250.2/32 # Caddy, below
       MONITOR_DNS: ${MONITOR_DNS:-auto}
+      MONITOR_DNS_CACHE_TTL: "${MONITOR_DNS_CACHE_TTL:-5m}"
+      MONITOR_DEBUG: "${MONITOR_DEBUG:-false}"
       # MONITOR_ALLOW_CIDRS: 10.0.0.0/8
       GOMEMLIMIT: 300MiB
     secrets: [monitor_key]

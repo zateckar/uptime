@@ -8,11 +8,13 @@ import (
 	"crypto/x509"
 	"errors"
 	"io"
+	"log/slog"
 	"net"
 	"net/http"
 	"net/http/httptrace"
 	"net/netip"
 	"net/url"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -33,12 +35,16 @@ type Cert struct {
 }
 
 type Result struct {
+	resolver string
 	SkipAAAA string
 	check.Check
 	Cert *Cert // of the monitored address itself, nil if none was seen
 }
 
 type Prober struct {
+	Cache     *DNSCache
+	Debug     *slog.Logger
+	sequence  atomic.Uint64
 	PublicDNS bool
 	retryDNS  [2]atomic.Int64
 	dnsDial   func(context.Context, string, string) (net.Conn, error)
@@ -59,6 +65,13 @@ func (p *Prober) Do(ctx context.Context, m monitors.Monitor) Result {
 	ctx, cancel := context.WithTimeout(ctx, time.Duration(m.Timeout)*time.Second)
 	defer cancel()
 	res := Result{SkipAAAA: m.SkipAAAA, Check: check.Check{At: start.Unix()}}
+	if p.Debug != nil {
+		logger := p.Debug.With("check", p.sequence.Add(1), "workspace", m.Workspace, "monitor", m.ID, "revision", m.Revision)
+		ctx = context.WithValue(ctx, debugKey{}, logger)
+		defer func() {
+			logger.Debug("check.complete", "ok", res.OK(), "reason", check.Reason(res.Code), "total_us", time.Since(start).Microseconds())
+		}()
+	}
 	code, err := p.follow(ctx, m, &res)
 	if err != nil {
 		var f failure
@@ -87,7 +100,16 @@ func (p *Prober) follow(ctx context.Context, m monitors.Monitor, res *Result) (u
 	for hop := 0; ; hop++ {
 		start := time.Now()
 		res.Phases = [check.Phases]uint16{check.Redirects: check.Ms(before)}
-		resp, body, cert, err := p.hop(ctx, u, method, headers, payload, res)
+		hopCtx := ctx
+		if logger := debugLog(ctx); logger != nil {
+			logger = logger.With("hop", hop, "origin", monitors.Origin(u))
+			hopCtx = context.WithValue(ctx, debugKey{}, logger)
+			logger.Debug("request", "method", method, "body_bytes", len(payload), "custom_headers", len(headers), "timeout_s", m.Timeout)
+		}
+		resp, body, cert, err := p.hop(hopCtx, u, method, headers, payload, res, m.Workspace, m.ID)
+		if logger := debugLog(hopCtx); logger != nil {
+			logResponse(logger, resp, len(body), err, time.Since(start))
+		}
 		if hop == 0 {
 			res.Cert = cert
 		}
@@ -151,33 +173,26 @@ func location(r *http.Response) string {
 
 // hop makes one request. When the response headers arrived, resp is set even
 // if reading the body failed.
-func (p *Prober) hop(ctx context.Context, u *url.URL, method string, headers []monitors.Header, payload string, result *Result) (*http.Response, []byte, *Cert, error) {
-	t := time.Now()
+func (p *Prober) hop(ctx context.Context, u *url.URL, method string, headers []monitors.Header, payload string, result *Result, workspace, id int64) (*http.Response, []byte, *Cert, error) {
 	ph := &result.Phases
-	addrs, err := p.resolve(ctx, u.Hostname(), result)
-	ph[check.DNS] = check.Ms(time.Since(t))
+	logger := debugLog(ctx)
+	conn, err := p.connect(ctx, u, result, workspace, id)
 	if err != nil {
 		return nil, nil, nil, err
-	}
-
-	port := u.Port()
-	if port == "" {
-		port = map[string]string{"http": "80", "https": "443"}[u.Scheme]
-	}
-	t = time.Now()
-	conn, err := p.dial(ctx, addrs, port)
-	ph[check.TCP] = check.Ms(time.Since(t))
-	if err != nil {
-		return nil, nil, nil, failure(check.CodeConnect)
 	}
 	defer conn.Close()
 
 	var cert *Cert
 	if u.Scheme == "https" {
-		t = time.Now()
+		t := time.Now()
 		tc := tls.Client(conn, p.tlsConfig(u.Hostname(), &cert))
 		err = tc.HandshakeContext(ctx)
-		ph[check.TLS] = check.Ms(time.Since(t))
+		elapsed := time.Since(t)
+		ph[check.TLS] = check.Ms(elapsed)
+		if logger != nil {
+			cs := tc.ConnectionState()
+			logger.Debug("tls", "tls_us", elapsed.Microseconds(), "version", tls.VersionName(cs.Version), "cipher", tls.CipherSuiteName(cs.CipherSuite), "result", outcome(err))
+		}
 		if err != nil {
 			return nil, nil, cert, failure(check.CodeTLS)
 		}
@@ -220,32 +235,77 @@ func (p *Prober) hop(ctx context.Context, u *url.URL, method string, headers []m
 	if first.IsZero() {
 		first = time.Now()
 	}
-	ph[check.TTFB] = check.Ms(first.Sub(sent))
+	firstByte, ttfb := first, first.Sub(sent)
+	ph[check.TTFB] = check.Ms(ttfb)
 	mu.Unlock()
 	if err != nil {
 		return nil, nil, cert, err
 	}
 	defer resp.Body.Close()
 	body, err := io.ReadAll(io.LimitReader(resp.Body, maxBody))
-	ph[check.Download] = check.Ms(time.Since(first))
+	download := time.Since(firstByte)
+	ph[check.Download] = check.Ms(download)
+	if logger != nil {
+		logger.Debug("timing", "ttfb_us", ttfb.Microseconds(), "download_us", download.Microseconds())
+	}
 	return resp, body, cert, err
 }
 
-func (p *Prober) resolve(ctx context.Context, host string, result *Result) ([]netip.Addr, error) {
-	var addrs []netip.Addr
-	if a, parseErr := netip.ParseAddr(host); parseErr == nil {
-		addrs = []netip.Addr{a}
-	} else {
+// Retry a failed cached connection only before sending any HTTP bytes.
+func (p *Prober) connect(ctx context.Context, u *url.URL, result *Result, workspace, id int64) (net.Conn, error) {
+	port := u.Port()
+	if port == "" {
+		port = map[string]string{"http": "80", "https": "443"}[u.Scheme]
+	}
+	host := u.Hostname()
+	logger := debugLog(ctx)
+	var dns, tcp time.Duration
+	for attempt := 0; ; attempt++ {
+		start := time.Now()
+		var addrs []netip.Addr
+		var use dnsUse
 		var err error
-		if p.Lookup != nil {
-			addrs, err = p.Lookup(ctx, host)
+		if a, parseErr := netip.ParseAddr(host); parseErr == nil {
+			addrs, err = p.allowed([]netip.Addr{a})
 		} else {
-			addrs = p.lookup(ctx, host, result)
+			name := strings.ToLower(host)
+			key := dnsKey{workspace, name, strings.Contains("\n"+result.SkipAAAA, "\n"+strings.TrimSuffix(name, ".")+"\n")}
+			addrs, use, err = p.addresses(ctx, key, id, result)
 		}
-		if err != nil || len(addrs) == 0 {
-			return nil, failure(check.CodeDNS)
+		dns += time.Since(start)
+		result.Phases[check.DNS] = check.Ms(dns)
+		if logger != nil {
+			logger.Debug("dns.complete", "dns_us", dns.Microseconds(), "addresses", addrs, "result", outcome(err))
+		}
+		if err != nil {
+			return nil, err
+		}
+		start = time.Now()
+		dialCtx, cancel := ctx, context.CancelFunc(func() {})
+		if end, ok := ctx.Deadline(); ok && use.hit && attempt == 0 {
+			dialCtx, cancel = context.WithTimeout(ctx, time.Until(end)/2)
+		}
+		conn, err := p.dial(dialCtx, addrs, port)
+		cancel()
+		tcp += time.Since(start)
+		result.Phases[check.TCP] = check.Ms(tcp)
+		if err == nil {
+			return conn, nil
+		}
+		if use.entry != nil {
+			p.Cache.drop(use)
+		}
+		if !use.hit || attempt != 0 || ctx.Err() != nil {
+			return nil, failure(check.CodeConnect)
+		}
+		if logger != nil {
+			logger.Debug("dns.retry", "reason", "cached connection failed")
 		}
 	}
+}
+
+func (p *Prober) allowed(ips []netip.Addr) ([]netip.Addr, error) {
+	addrs := slices.Clone(ips)
 	for i, a := range addrs {
 		if !p.Policy.Permit(a) {
 			return nil, failure(check.CodeBlocked)
@@ -268,8 +328,13 @@ func (p *Prober) dial(ctx context.Context, addrs []netip.Addr, port string) (net
 		if end, ok := ctx.Deadline(); ok && i < len(addrs)-1 {
 			c, cancel = context.WithTimeout(ctx, time.Until(end)/3)
 		}
-		conn, err := d(c, "tcp", net.JoinHostPort(a.String(), port))
+		addr := net.JoinHostPort(a.String(), port)
+		start := time.Now()
+		conn, err := d(c, "tcp", addr)
 		cancel()
+		if logger := debugLog(ctx); logger != nil {
+			logger.Debug("tcp", "address", addr, "tcp_us", time.Since(start).Microseconds(), "result", outcome(err))
+		}
 		if err == nil {
 			return conn, nil
 		}

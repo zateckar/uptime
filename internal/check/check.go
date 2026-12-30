@@ -138,6 +138,13 @@ func UnpackPhases(b []byte) (p [Phases]uint16, ok bool) {
 // P95 returns the phases of the passing check at the 95th percentile (nearest
 // rank), so the phases add up exactly to the percentile.
 func P95(cs []Check) ([Phases]uint16, bool) {
+	s, ok := Representatives(cs)
+	return s[1].Phases, ok
+}
+
+// Representatives selects real checks at nearest ranks 50, 95 and 100.
+// Sorting once keeps status, timestamp and all phases together.
+func Representatives(cs []Check) ([3]Check, bool) {
 	good := make([]Check, 0, len(cs))
 	for _, c := range cs {
 		if c.OK() {
@@ -145,8 +152,9 @@ func P95(cs []Check) ([Phases]uint16, bool) {
 		}
 	}
 	if len(good) == 0 {
-		return [Phases]uint16{}, false
+		return [3]Check{}, false
 	}
 	sort.SliceStable(good, func(i, j int) bool { return good[i].Total() < good[j].Total() })
-	return good[(len(good)*95+99)/100-1].Phases, true
+	n := len(good)
+	return [3]Check{good[(n-1)/2], good[(n*95-1)/100], good[n-1]}, true
 }

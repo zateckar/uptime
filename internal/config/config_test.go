@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 func env(kv ...string) func(string) string {
@@ -68,6 +69,24 @@ func TestResolverMode(t *testing.T) {
 		c, err := Load(env("MONITOR_KEY", key, "MONITOR_HOST", "m.example.com", "MONITOR_DNS", tc.mode, "MONITOR_ALLOW_CIDRS", tc.cidrs))
 		if err != nil || c.PublicDNS != tc.public {
 			t.Errorf("%v: public=%v err=%v", tc, c.PublicDNS, err)
+		}
+	}
+}
+
+func TestDNSCacheTTL(t *testing.T) {
+	for input, want := range map[string]time.Duration{"": 5 * time.Minute, "0": 0, "45s": 45 * time.Second, "12m": 12 * time.Minute, "-1s": -1, "100ms": -1, "bad": -1} {
+		cfg, err := Load(env("MONITOR_KEY", key, "MONITOR_HOST", "m.example.com", "MONITOR_DNS_CACHE_TTL", input))
+		if (err != nil) != (want < 0) || err == nil && cfg.DNSCacheTTL != want {
+			t.Errorf("%q: %v %v", input, cfg.DNSCacheTTL, err)
+		}
+	}
+}
+
+func TestDebugMode(t *testing.T) {
+	for _, mode := range []string{"", "true", "false", "invalid"} {
+		cfg, err := Load(env("MONITOR_KEY", key, "MONITOR_HOST", "m.example.com", "MONITOR_DEBUG", mode))
+		if (err != nil) != (mode == "invalid") || cfg.Debug != (mode == "true") {
+			t.Errorf("mode %q: debug=%v err=%v", mode, cfg.Debug, err)
 		}
 	}
 }

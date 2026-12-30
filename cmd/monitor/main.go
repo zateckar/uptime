@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"log/slog"
 	"net"
 	"net/http"
 	"os"
@@ -201,6 +202,7 @@ type app struct {
 	db     *store.DB
 	auth   *auth.Auth
 	engine *engine.Engine
+	prober *probe.Prober
 	outbox *alert.Outbox
 	enrich *enrich.Enricher
 	web    *web.Server
@@ -223,10 +225,17 @@ func newApp(cfg config.Config) (*app, error) {
 	a := &app{cfg: cfg, lock: lock, db: db, auth: &auth.Auth{DB: db, Box: box}}
 	repo, channels := &monitors.Repo{DB: db, Box: box}, &alert.Channels{DB: db, Box: box}
 	prober := &probe.Prober{PublicDNS: cfg.PublicDNS, Policy: probe.Policy{Allow: cfg.AllowCIDRs}}
+	a.prober = prober
+	prober.Cache = probe.NewDNSCache(cfg.DNSCacheTTL)
+	repo.OnSave = prober.Cache.Invalidate
+	if cfg.Debug {
+		prober.Debug = slog.New(slog.NewJSONHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelDebug}))
+	}
 	a.outbox = &alert.Outbox{Channels: channels, BaseURL: cfg.URL.String()}
 	a.engine = &engine.Engine{DB: db, Repo: repo, Trends: &engine.Trends{DB: db}, Probe: prober.Do, Wake: a.outbox.Wake}
 	a.enrich = &enrich.Enricher{DB: db, Client: enrich.SafeClient()}
 	a.web = &web.Server{Cfg: cfg, DB: db, Auth: a.auth, Repo: repo, Engine: a.engine, Channels: channels, Outbox: a.outbox, Enricher: a.enrich}
+	a.web.DNSCache = prober.Cache
 	if cfg.OIDC != nil {
 		a.web.OIDC = auth.NewProvider(*cfg.OIDC, cfg.URL.String()+"/oidc/callback", nil, nil)
 	}
@@ -241,7 +250,7 @@ func (a *app) close() {
 // background runs checks, alerts and maintenance until ctx ends.
 func (a *app) background(ctx context.Context) {
 	var wg sync.WaitGroup
-	for name, run := range map[string]func(context.Context) error{"checks": a.engine.Run, "alerts": a.outbox.Run, "details": a.enrich.Run, "maintenance": a.maintain} {
+	for name, run := range map[string]func(context.Context) error{"checks": a.engine.Run, "alerts": a.outbox.Run, "details": a.enrich.Run, "maintenance": a.maintain, "DNS cache": a.prober.RefreshDNS} {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()

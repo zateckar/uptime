@@ -95,15 +95,40 @@ func TestDNSFamilies(t *testing.T) {
 func TestDNSRouting(t *testing.T) {
 	dead, _ := testResolver(t, []byte{}, nil)
 	live, _ := testResolver(t, []byte{1, 2, 3, 4}, nil)
+	slow, _ := testResolver(t, []byte{4, 3, 2, 1}, nil)
+	var blocked atomic.Bool
+	started := make(chan struct{}, 1)
 	var primary, secondary, system atomic.Int32
 	p := Prober{PublicDNS: true, dnsDial: func(c context.Context, n, s string) (net.Conn, error) {
 		addr := live
 		switch s {
 		case "1.1.1.1:53":
 			primary.Add(1)
-			addr = dead
+			if blocked.Load() {
+				addr = dead
+			} else {
+				select {
+				case started <- struct{}{}:
+				default:
+				}
+				select {
+				case <-c.Done():
+					return nil, c.Err()
+				case <-time.After(159 * time.Millisecond):
+					addr = slow
+				}
+			}
 		case "8.8.8.8:53":
 			secondary.Add(1)
+			if blocked.Load() {
+				addr = dead
+			} else {
+				select {
+				case <-started:
+				case <-c.Done():
+					return nil, c.Err()
+				}
+			}
 		default:
 			system.Add(1)
 		}
@@ -111,14 +136,18 @@ func TestDNSRouting(t *testing.T) {
 	}}
 	c, cancel := context.WithTimeout(ctx, 3*time.Second)
 	defer cancel()
-	if ips := p.lookup(c, "site.example", &Result{}); len(ips) != 1 || primary.Load() == 0 || secondary.Load() == 0 || system.Load() != 0 {
-		t.Fatalf("fallback %v %d %d %d", ips, primary.Load(), secondary.Load(), system.Load())
+	start := time.Now()
+	result := Result{SkipAAAA: "site.example\n"}
+	if ips := p.lookup(c, "site.example", &result); len(ips) != 1 || ips[0].String() != "1.2.3.4" || primary.Load() == 0 || secondary.Load() == 0 || system.Load() != 0 {
+		t.Fatalf("race %v %d %d %d", ips, primary.Load(), secondary.Load(), system.Load())
+	}
+	t.Logf("lookup with 159 ms primary and loopback secondary: %v", time.Since(start))
+	blocked.Store(true)
+	if ips := p.lookup(c, "other.example.", &Result{}); len(ips) != 1 || system.Load() == 0 || p.retryDNS[0].Load() == 0 || p.retryDNS[1].Load() == 0 {
+		t.Fatal("missing fallback or cooldown when both public resolvers time out")
 	}
 	primary.Store(0)
-	if ips := p.lookup(c, "other.example", &Result{}); len(ips) != 1 || primary.Load() != 0 {
-		t.Fatal("retried unreachable primary")
-	}
-	p.retryDNS[1].Store(time.Now().Add(time.Minute).Unix())
+	system.Store(0)
 	secondary.Store(0)
 	if ips := p.lookup(c, "other.example.", &Result{}); len(ips) != 1 || primary.Load() != 0 || secondary.Load() != 0 || system.Load() == 0 {
 		t.Fatal("system fallback failed")

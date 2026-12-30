@@ -4,6 +4,7 @@ package engine
 import (
 	"context"
 	"database/sql"
+	"encoding/binary"
 	"encoding/json"
 	"errors"
 
@@ -11,22 +12,32 @@ import (
 	"monitor/internal/store"
 )
 
-// Range is a time range on the graph. Tier 0 is computed from recent checks.
+// Tier 0 uses raw checks. Step on per-check views is only for availability.
 type Range struct {
 	Name       string
 	Span, Step int64
 	Tier       int
 }
 
-var Ranges = [4]Range{
+var Ranges = [...]Range{
 	{"24h", 86400, 900, 0},
+	{"7d", 7 * 86400, 900, 0},
+	{"30d", 30 * 86400, 3600, 4},
+	{"90d", 90 * 86400, 10800, 5},
+	{"1h", 3600, 900, 0},
+	{"6h", 21600, 900, 0},
+}
+
+func (r Range) Raw() bool { return r.Span <= 86400 }
+
+var legacyRanges = [...]Range{
 	{"7d", 7 * 86400, 7200, 1},
 	{"30d", 30 * 86400, 21600, 2},
 	{"90d", 90 * 86400, 86400, 3},
 }
 
 const (
-	keepRecent  = 25 * 3600  // seconds; a day plus time to save the daily period
+	keepRecent  = 7 * 86400
 	keepOutages = 90 * 86400 // for outages that never became incidents
 	settle      = 120        // wait for checks that were running when a period ended
 )
@@ -37,6 +48,9 @@ type Bucket struct {
 	Start, End int64
 	N, Failed  int
 	P95        *[check.Phases]uint16
+	Samples    *[3]check.Check
+	Raw        []check.Check // per-check views use the same read as availability
+	Legacy     bool
 	Gap        bool // nothing was watching: the app was off or the monitor paused
 }
 
@@ -168,8 +182,9 @@ func summarise(start, step int64, cs []check.Check) Bucket {
 			b.Failed++
 		}
 	}
-	if p, ok := check.P95(cs); ok {
-		b.P95 = &p
+	if samples, ok := check.Representatives(cs); ok {
+		b.Samples = &samples
+		b.P95 = &samples[1].Phases
 	}
 	return b
 }
@@ -229,38 +244,78 @@ func (t *Trends) DayCoverage(ctx context.Context, ids []int64, now int64) (map[i
 	return out, rows.Err()
 }
 
-// Buckets returns every period of a range, including empty ones.
-func (t *Trends) Buckets(ctx context.Context, monitor int64, r Range, now int64) ([]Bucket, error) {
-	first := (now - r.Span) / r.Step * r.Step
-	saved := map[int64]Bucket{}
-	if r.Tier > 0 {
-		rows, err := t.DB.R.QueryContext(ctx, "SELECT at,n,failed,p95 FROM trend WHERE monitor_id=? AND tier=? AND at>=?", monitor, r.Tier, first)
-		if err != nil {
+// Checks returns exact samples inside the requested window. Hour blocks
+// straddling either edge must not leak checks outside it.
+func (t *Trends) Checks(ctx context.Context, id, from, to int64) ([]check.Check, error) {
+	cs, err := recent(ctx, t.DB.R, id, from, to+3600)
+	out := cs[:0]
+	for _, c := range cs {
+		if c.At >= from && c.At <= to {
+			out = append(out, c)
+		}
+	}
+	return out, err
+}
+
+// New tiers store three 16-byte samples in the existing blob. Offsets
+// are relative to the bucket start (up to three hours), not a UTC hour.
+func packSamples(b Bucket) []byte {
+	if b.Samples == nil {
+		return nil
+	}
+	var data []byte
+	for _, c := range b.Samples {
+		i := len(data)
+		data = c.Append(data)
+		binary.LittleEndian.PutUint16(data[i:], uint16(c.At-b.Start))
+	}
+	return data
+}
+
+func (t *Trends) saved(ctx context.Context, id int64, r Range, from int64) (map[int64]Bucket, error) {
+	out := map[int64]Bucket{}
+	if r.Tier == 0 {
+		return out, nil
+	}
+	rows, err := t.DB.R.QueryContext(ctx, "SELECT at,n,failed,p95 FROM trend WHERE monitor_id=? AND tier=? AND at>=?", id, r.Tier, from)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var b Bucket
+		var p []byte
+		if err := rows.Scan(&b.Start, &b.N, &b.Failed, &p); err != nil {
 			return nil, err
 		}
-		defer rows.Close()
-		for rows.Next() {
-			var b Bucket
-			var p []byte
-			if err := rows.Scan(&b.Start, &b.N, &b.Failed, &p); err != nil {
-				return nil, err
-			}
+		b.End = b.Start + r.Step
+		b.Legacy = r.Tier <= 3
+		if b.Legacy {
 			if v, ok := check.UnpackPhases(p); ok {
 				b.P95 = &v
 			}
-			b.End = b.Start + r.Step
-			saved[b.Start] = b
+		} else if len(p) == 3*check.Size {
+			b.Samples = (*[3]check.Check)(check.Decode(b.Start/3600, p))
+			b.P95 = &b.Samples[1].Phases
 		}
-		if err := rows.Err(); err != nil {
-			return nil, err
-		}
+		out[b.Start] = b
 	}
-	// Only read raw checks for periods that have not yet been rolled up.
+	return out, rows.Err()
+}
+
+// Buckets reads exact rollups plus the still-open periods. Prefer fine
+// periods wherever they cover all observations of a legacy interval.
+func (t *Trends) Buckets(ctx context.Context, monitor int64, r Range, now int64) ([]Bucket, error) {
+	first := (now - r.Span) / r.Step * r.Step
+	saved, err := t.saved(ctx, monitor, r, first)
+	if err != nil {
+		return nil, err
+	}
 	rawFrom := max(first, now-keepRecent-3600)
 	for at := range saved {
 		rawFrom = max(rawFrom, at+r.Step)
 	}
-	cs, err := recent(ctx, t.DB.R, monitor, rawFrom, now+3600)
+	cs, err := t.Checks(ctx, monitor, rawFrom, now)
 	if err != nil {
 		return nil, err
 	}
@@ -269,16 +324,41 @@ func (t *Trends) Buckets(ctx context.Context, monitor int64, r Range, now int64)
 		return nil, err
 	}
 	live := group(cs, r.Step)
+	for _, old := range legacyRanges {
+		if old.Name != r.Name {
+			continue
+		}
+		legacy, err := t.saved(ctx, monitor, old, first/old.Step*old.Step)
+		if err != nil {
+			return nil, err
+		}
+		for at, b := range legacy {
+			n := 0
+			for i := at; i < b.End; i += r.Step {
+				if f, ok := saved[i]; ok {
+					n += f.N
+				} else {
+					n += len(live[i])
+				}
+			}
+			if n < b.N {
+				saved[max(first, at)] = b
+			}
+		}
+	}
 	var out []Bucket
-	for s := first; s <= now; s += r.Step {
+	for s := first; s <= now; {
 		b, ok := saved[s]
-		if !ok {
+		if r.Raw() {
+			b = Bucket{Start: s, End: s + r.Step, N: len(live[s]), Raw: live[s]}
+		} else if !ok {
 			b = summarise(s, r.Step, live[s])
 		}
 		if b.N > 0 && since > b.Start && since < b.End {
 			b.Start = since
 		}
 		out = append(out, b)
+		s = b.End
 	}
 	return out, nil
 }
@@ -309,7 +389,7 @@ func (t *Trends) Roll(ctx context.Context, now int64) error {
 		}
 	}
 	err = t.DB.Tx(ctx, func(tx *sql.Tx) error {
-		for _, r := range Ranges[1:] {
+		for _, r := range append(legacyRanges[:], Ranges[2:4]...) {
 			if _, err := tx.Exec("DELETE FROM trend WHERE tier=? AND at<?", r.Tier, now-r.Span-r.Step); err != nil {
 				return err
 			}
@@ -332,7 +412,7 @@ func (t *Trends) Roll(ctx context.Context, now int64) error {
 }
 
 func roll(ctx context.Context, tx *sql.Tx, id, now int64) error {
-	for _, r := range Ranges[1:] {
+	for _, r := range Ranges[2:4] {
 		// Every rollup step is an integer number of hours. Exclude both
 		// saved periods and the unsettled one before reading packed checks.
 		end := (now - settle) / r.Step * r.Step
@@ -349,10 +429,7 @@ func roll(ctx context.Context, tx *sql.Tx, id, now int64) error {
 		}
 		for start, g := range group(cs, r.Step) {
 			b := summarise(start, r.Step, g)
-			var p []byte
-			if b.P95 != nil {
-				p = check.PackPhases(*b.P95)
-			}
+			p := packSamples(b)
 			if _, err := tx.Exec("INSERT OR IGNORE INTO trend VALUES(?,?,?,?,?,?)", id, r.Tier, start, b.N, b.Failed, p); err != nil {
 				return err
 			}

@@ -563,6 +563,30 @@ func TestMonitorPage(t *testing.T) {
 	has(t, c.get(w.Header().Get("Location")), 200, "This monitor is paused")
 }
 
+func TestProbeLookupTiming(t *testing.T) {
+	a := newApp(t)
+	c := a.user("ada", false)
+	ws := a.workspace("A", c)
+	a.DNSCache = probe.NewDNSCache(5 * time.Minute)
+	a.Repo.OnSave = a.DNSCache.Invalidate
+	m := a.monitor(ws, "Shop", "https://site.example/")
+	p := probe.Prober{Cache: a.DNSCache, Lookup: func(context.Context, string) ([]netip.Addr, error) {
+		time.Sleep(3 * time.Millisecond)
+		return []netip.Addr{netip.MustParseAddr("1.2.3.4")}, nil
+	}, Dial: func(context.Context, string, string) (net.Conn, error) { return nil, io.EOF }}
+	p.Do(ctx, m)
+	info := a.DNSCache.Latest(&m)
+	if info.Duration < 3*time.Millisecond {
+		t.Fatal(info)
+	}
+	path := fmt.Sprintf("/w/%d/monitors/%d?open=dns", ws, m.ID)
+	has(t, c.get(path), 200, "Probe DNS lookup", fmt.Sprintf("%.3f ms", float64(info.Duration)/float64(time.Millisecond)), "Lookup at")
+	if err := a.Repo.Save(ctx, &m, nil); err != nil {
+		t.Fatal(err)
+	}
+	lacks(t, c.get(path), "Probe DNS lookup")
+}
+
 func TestBadgePrecision(t *testing.T) {
 	for down, want := range map[int64]string{1: "99.99%", 60: "99.93%", 432: "99.5%", 28800: "66.67%", 86400: "0%"} {
 		if got := (Summary{watchedSeconds: 86400, Downtime: down}).badge(); got != want {
@@ -636,6 +660,9 @@ func TestChart(t *testing.T) {
 	bs := []engine.Bucket{bucket(t0, 10, 20, 30, 30, 10, 0), bucket(t0 + 900), bucket(t0+1800, 10, 20, 30, 30, 10, 0), bucket(t0 + 2700), bucket(now-900, 100, 0, 0, 0, 0, 0)}
 	outs := []engine.Outage{{Started: t0 + 900, Ended: t0 + 1800, Code: check.Failed | 503}, {Started: now - 30, Code: check.CodeTimeout}}
 	s := string(trendChart(bs, outs, r, now, time.UTC))
+	if !strings.Contains(s, "Download &lt;1 ms") || !strings.Contains(s, "Download 10") {
+		t.Error("download timing should distinguish sub-millisecond and whole millisecond values")
+	}
 	marks := regexp.MustCompile(`<rect class="out" x="([\d.]+)" y="24" width="([\d.]+)" height="184"/>`).FindAllStringSubmatch(s, -1)
 	if len(marks) != 2 || marks[0][2] != "10.9" || marks[1][1] != "1089" || marks[1][2] != "3" {
 		t.Errorf("outage marks %v", marks)

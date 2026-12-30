@@ -2,7 +2,7 @@
 const d=document,$=(s,r=d)=>r.querySelector(s),all=(s,r=d)=>[...r.querySelectorAll(s)]
 const box=d.body.appendChild(d.createElement('dialog')),cur=()=>$('.tile[aria-current]')
 d.documentElement.className='js'
-$('#ws')?.addEventListener('change',e=>e.target.form.submit())
+if($('#ws'))$('#ws').onchange=e=>e.target.form.submit()
 const parse=async r=>new DOMParser().parseFromString(await r.text(),'text/html')
 async function show(r){
  if(r.redirected||r.status===204)return location=r.headers.get('Location')||r.url
@@ -17,8 +17,8 @@ d.onclick=async e=>{
  const a=e.target.closest('a')
  if(!a||e.ctrlKey||e.shiftKey||e.metaKey||e.altKey)return
  if(a.matches('.tile')&&$('.hd')){e.preventDefault();return live(a)}
- if(a.hasAttribute('data-close')&&box.open){e.preventDefault();box.close()}
- if(a.hasAttribute('data-dialog')){
+ if('close'in a.dataset&&box.open){e.preventDefault();box.close()}
+ if('dialog'in a.dataset){
   e.preventDefault()
   try{await show(await fetch(a.href))}catch{location=a.href}
  }
@@ -38,28 +38,29 @@ async function live(a){
  load?.abort()
  const j=load=new AbortController(),url=(a||cur()||location).href
  try{
-  const r=await fetch(url,{headers:{'X-Live':a?'switch':key||'-'},signal:j.signal})
+  const r=await fetch(url,{headers:{'X-Live':a?'switch':key||'-','X-Chart':a?'':window.plot?.cursor()||''},signal:j.signal})
   if(r.redirected||r.status===404)return location.reload()
-  if(!r.ok||!r.headers.has('X-Live'))throw 0
+  const next=r.headers.get('X-Live')
+  if(!r.ok||!next)throw 0
   const doc=r.status===204?null:await parse(r)
   if(j!==load||box.open)return
   if(a){
-   cur()?.removeAttribute('aria-current')
-   a.setAttribute('aria-current','true')
+   if(cur())cur().ariaCurrent=null
+   a.ariaCurrent='true'
    history.pushState(null,'',url)
    $('.main').scrollTop=0
    $('.top-note')?.remove()
   }
   if(doc)for(const n of all('[data-live]',doc)){
    const old=$('[data-live='+n.dataset.live+']')
-   if(!old||old.isEqualNode(n))continue
+   if(!old||old.isEqualNode(n)||window.plot?.update(old,n))continue
    for(const x of all('[data-d]',n))x.open=!!$('[data-d='+x.dataset.d+'][open]')
    const sel='a,button,summary',i=all(sel,old).indexOf(d.activeElement)
    old.replaceChildren(...n.childNodes)
    all(sel,old)[i]?.focus({preventScroll:true})
   }
   if(q)apply()
-  key=r.headers.get('X-Live')
+  key=next
   d.title=$('h1').textContent+' - HTTP monitor'
  }catch{
   if(j!==load)return
@@ -73,8 +74,8 @@ if($('main [data-live]')){
  d.onvisibilitychange=()=>live()
  onpopstate=()=>location.reload()
 }
-$('.tiles')?.addEventListener('keydown',e=>{
+if(q)q.closest('.rail').onkeydown=e=>{
  const t=all('.tile:not([hidden])'),i=t.indexOf(e.target),s={ArrowDown:1,ArrowUp:-1}[e.key]
  if(s&&i>=0){e.preventDefault();t[i+s]?.focus()}
-})
+}
 })()

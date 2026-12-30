@@ -15,7 +15,7 @@
 
 {{define "base"}}<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>{{.Title}} - HTTP monitor</title>
-<link rel="icon" href="{{.Icon}}"><link rel="stylesheet" href="{{.CSS}}"><script src="{{.JS}}" defer></script></head>
+<link rel="icon" href="{{.Icon}}"><link rel="stylesheet" href="{{.CSS}}">{{if .ChartJS}}<script src="{{.ChartJS}}" defer></script>{{end}}<script src="{{.JS}}" defer></script></head>
 {{if .Window}}<body class="center"><main><section class="win"><h1>{{.Title}}</h1>{{with .Flash}}<p class="note{{if not $.FlashOK}} bad{{end}}" role="status">{{.}}</p>{{end}}{{template "content" .}}</section></main></body>
 {{else}}<body><div id="app"><header class="top"><nav aria-label="Pages">
 {{- with .User.Workspace.ID}}<a href="/w/{{.}}/monitors"{{if eq $.Tab "monitors"}} aria-current="page"{{end}}>Monitors</a><a href="/w/{{.}}/incidents"{{if eq $.Tab "incidents"}} aria-current="page"{{end}}>Incidents and alerts</a><a href="/w/{{.}}/channels"{{if eq $.Tab "channels"}} aria-current="page"{{end}}>Alert channels</a>

@@ -55,33 +55,39 @@ type fold struct {
 }
 
 type monitorData struct {
-	WS        int64
-	Query     string
-	Tiles     []tile
-	Any       bool // the workspace has monitors
-	M         *monitors.Monitor
-	State     St
-	Why       string
-	Ranges    []rangeLink
-	Redirects bool
-	Buckets   []engine.Bucket
-	Outages   []engine.Outage
-	Range     engine.Range
-	Now       int64
-	loc       *time.Location
-	Folds     []fold
-	RangeName string
-	Interval  string
-	RangeKey  string
-	Stats     []kv
-	Events    []eventView
-	Older     string
-	CanEdit   bool
-	HasChan   bool
+	Metric, MetricLabel, StaticURL string
+	Metrics                        []rangeLink
+	Static, Legacy                 bool
+	ChartVersion                   string
+	Series                         string `json:"-"`
+	WS                             int64
+	Query                          string
+	Tiles                          []tile
+	Any                            bool // the workspace has monitors
+	M                              *monitors.Monitor
+	State                          St
+	Why                            string
+	Ranges                         []rangeLink
+	Redirects                      bool
+	Buckets                        []engine.Bucket
+	Outages                        []engine.Outage
+	Range                          engine.Range
+	Now                            int64
+	loc                            *time.Location
+	Folds                          []fold
+	RangeName                      string
+	Interval                       string
+	RangeKey                       string
+	Stats                          []kv
+	Events                         []eventView
+	Older                          string
+	CanEdit                        bool
+	HasChan                        bool
 }
 
 func (d monitorData) Chart() template.HTML {
-	return trendChart(d.Buckets, d.Outages, d.Range, d.Now, d.loc)
+	s := trendChart(d.Buckets, d.Outages, d.Range, d.Now, d.loc)
+	return template.HTML(strings.ReplaceAll(string(s), "95th percentile", d.MetricLabel))
 }
 
 // Include the user's time zone explicitly because loc is private.
@@ -89,6 +95,7 @@ func (d monitorData) Chart() template.HTML {
 func (d monitorData) liveInputs(name, zone string) any {
 	if name == "detail" {
 		d.Tiles = nil
+		d.Buckets, d.Outages, d.Now = nil, nil, 0
 		return []any{zone, d}
 	}
 	// Heartbeats use only timestamps and status codes. Include the count
@@ -117,8 +124,19 @@ func (s *Server) monitorPage(w http.ResponseWriter, r *http.Request, u ctxUser) 
 			rg = x
 		}
 	}
+	metric := "p95"
+	if v := r.FormValue("metric"); v == "p50" || v == "max" {
+		metric = v
+	}
+	static := r.FormValue("static") == "1"
 	link := func(id int64, r string) string {
 		v := url.Values{}
+		if metric != "p95" {
+			v.Set("metric", metric)
+		}
+		if static {
+			v.Set("static", "1")
+		}
 		if r != "24h" {
 			v.Set("r", r)
 		}
@@ -133,6 +151,9 @@ func (s *Server) monitorPage(w http.ResponseWriter, r *http.Request, u ctxUser) 
 	}
 
 	id := pathID(r, "id")
+	if id != 0 && r.URL.Query().Has("samples") {
+		return s.chartSamples(w, r, ws, id, now)
+	}
 	switching := r.Header.Get("X-Live") == "switch" && id != 0
 	var only int64
 	if switching {
@@ -157,6 +178,11 @@ func (s *Server) monitorPage(w http.ResponseWriter, r *http.Request, u ctxUser) 
 	}
 	d := monitorData{WS: ws, Query: q, Any: len(all) > 0, RangeName: rangeNames[rg.Name], Interval: intervalLabel(rg.Step), CanEdit: u.Can(2)}
 	d.RangeKey = rg.Name
+	d.Static, d.Metric = static, metric
+	d.MetricLabel = metricNames[metric]
+	if rg.Raw() {
+		d.MetricLabel = "Response time"
+	}
 	down, failing := 0, 0
 	for _, m := range all {
 		switch engine.StateOf(m.Paused, open[m.ID], true) {
@@ -225,7 +251,11 @@ func (s *Server) monitorPage(w http.ResponseWriter, r *http.Request, u ctxUser) 
 		}
 		m := &all[i].Monitor
 		d.M, d.HasChan = m, all[i].HasChannel
-		if err := s.monitorDetail(ctx, u, &d, rg, open[id], len(recent[id]) > 0); err != nil {
+		var cursor string
+		if !switching && r.Header.Get("X-Live") != "" {
+			cursor = r.Header.Get("X-Chart")
+		}
+		if err := s.monitorDetail(ctx, u, &d, rg, open[id], len(recent[id]) > 0, cursor); err != nil {
 			return err
 		}
 		if !m.IsIP() && strings.Contains(m.Host(), ".") {
@@ -234,6 +264,9 @@ func (s *Server) monitorPage(w http.ResponseWriter, r *http.Request, u ctxUser) 
 				f.Open = r.URL.Query().Get("open") == f.Key
 				if d.CanEdit && !m.Paused && f.Key != "tls" {
 					v := url.Values{"kind": {f.Key}, "r": {rg.Name}, "q": {q}}
+					if metric != "p95" {
+						v.Set("metric", metric)
+					}
 					f.RefreshURL = sprintf("/w/%d/monitors/%d/refresh?", ws, id) + v.Encode()
 				}
 			}
@@ -241,8 +274,15 @@ func (s *Server) monitorPage(w http.ResponseWriter, r *http.Request, u ctxUser) 
 		for i := range d.Tiles {
 			d.Tiles[i].Current = d.Tiles[i].ID == id
 		}
-		for _, x := range engine.Ranges {
+		for _, i := range []int{4, 5, 0, 1, 2, 3} {
+			x := engine.Ranges[i]
 			d.Ranges = append(d.Ranges, rangeLink{rangeNames[x.Name], link(id, x.Name), x == rg})
+		}
+		d.StaticURL = withQuery(link(id, rg.Name), "static", "1")
+		if !rg.Raw() {
+			for _, key := range []string{"p50", "p95", "max"} {
+				d.Metrics = append(d.Metrics, rangeLink{metricNames[key], withQuery(link(id, rg.Name), "metric", key), key == metric})
+			}
 		}
 	}
 	title := "Monitors"
@@ -253,7 +293,7 @@ func (s *Server) monitorPage(w http.ResponseWriter, r *http.Request, u ctxUser) 
 		Foot: []string{plural(int64(len(all)), "monitor", "monitors"), sprintf("%d down", down), sprintf("%d failing", failing)}})
 }
 
-func (s *Server) monitorDetail(ctx context.Context, u ctxUser, d *monitorData, rg engine.Range, o *engine.Outage, checked bool) error {
+func (s *Server) monitorDetail(ctx context.Context, u ctxUser, d *monitorData, rg engine.Range, o *engine.Outage, checked bool, cursor string) error {
 	m, c := d.M, s.clock(u)
 	bs, err := s.Engine.Trends.Buckets(ctx, m.ID, rg, c.now)
 	if err != nil {
@@ -274,20 +314,20 @@ func (s *Server) monitorDetail(ctx context.Context, u ctxUser, d *monitorData, r
 	}
 
 	d.Range, d.loc = rg, c.loc
-	// An empty chart shows a fixed message regardless of the clock.
-	if slices.ContainsFunc(bs, func(b engine.Bucket) bool { return b.N > 0 }) {
-		d.Buckets, d.Outages, d.Now = bs, outs, c.now
-	}
-	d.Redirects = hasRedirects(bs)
 	sum := summarize(bs, outs, start, c.now)
+	peak := prepareChart(d, bs, outs, c.now, cursor)
 	downtime, high := "None", "–"
 	if sum.Downtime > 0 {
 		downtime = alert.Span(sum.Downtime)
 	}
-	if sum.HighestP95 >= 0 {
-		high = msText(sum.HighestP95)
+	if peak >= 0 {
+		high = msText(peak)
 	}
-	d.Stats = []kv{{"Availability", sum.Availability}, {"Downtime", downtime}, {"Outages", sprintf("%d", sum.Outages)}, {"Highest 95th percentile", high}}
+	label := map[string]string{"p95": "Highest 95th percentile", "p50": "Highest median", "max": "Maximum response time"}[d.Metric]
+	if rg.Raw() {
+		label = "Maximum response time"
+	}
+	d.Stats = []kv{{"Availability", sum.Availability}, {"Downtime", downtime}, {"Outages", sprintf("%d", sum.Outages)}, {label, high}}
 
 	cert, err := s.certFold(ctx, m, c)
 	if err != nil {
@@ -458,12 +498,45 @@ func (s *Server) dnsFold(ctx context.Context, m *monitors.Monitor, c clock) (fol
 	if err != nil {
 		return f, err
 	}
+	info := s.DNSCache.Latest(m)
+	var timing string
+	if !info.At.IsZero() {
+		timing = sprintf("%.1f ms", float64(info.Duration)/float64(time.Millisecond))
+		if info.Duration < time.Millisecond {
+			timing = "<1 ms"
+		}
+		label := "Probe DNS lookup"
+		if info.Refresh {
+			label = "Background DNS refresh"
+		}
+		value := sprintf("%.3f ms", float64(info.Duration)/float64(time.Millisecond))
+		if info.Failed {
+			value += " (failed)"
+		}
+		f.Rows = append(f.Rows, kv{label, value}, kv{"Lookup at", c.at(info.At.Unix()).Format("2 Jan 2006 15:04:05")})
+		if info.Resolver != "" {
+			f.Rows = append(f.Rows, kv{"Probe resolver", info.Resolver})
+		}
+	}
 	if x == nil {
 		f.State, f.Note = quiet("Not looked up yet"), "Details appear within a minute."
+		if timing != "" {
+			f.State = good("Resolves · " + timing)
+			if info.Failed {
+				f.State = warn("Probe DNS lookup failed · " + timing)
+			}
+			f.Note = "Waiting for the DNS record inventory."
+		}
 		return f, nil
 	}
 	f.State = good("Resolves, unchanged since " + c.date(x.Changed))
-	f.Rows = []kv{c.successful(x.Succeeded)}
+	if timing != "" {
+		f.State.Text += " · " + timing
+		if info.Failed {
+			f.State = warn("Probe DNS lookup failed · " + timing)
+		}
+	}
+	f.Rows = append(f.Rows, c.successful(x.Succeeded))
 	if x.Error != "" {
 		f.State = bad(x.Error)
 		f.Rows = append(f.Rows, kv{"Last attempt", c.when(x.Checked)})
@@ -474,7 +547,7 @@ func (s *Server) dnsFold(ctx context.Context, m *monitors.Monitor, c clock) (fol
 	if len(x.Records) > 0 {
 		f.Rows = append(f.Rows, kv{"Last changed", c.when(x.Changed)})
 	}
-	f.Rows = append(f.Rows, kv{"Resolver", x.Resolver}, kv{"Lookup time", msText(x.Ms)})
+	f.Rows = append(f.Rows, kv{"Record resolver", x.Resolver}, kv{"Record lookup time", msText(x.Ms)})
 	f.Records = x.Records
 	return f, nil
 }
@@ -498,6 +571,9 @@ func (s *Server) monitorRefresh(w http.ResponseWriter, r *http.Request, u ctxUse
 		}
 	}
 	v := url.Values{"open": {kind}}
+	if metric := query.Get("metric"); metric == "p50" || metric == "max" {
+		v.Set("metric", metric)
+	}
 	if q := query.Get("q"); q != "" {
 		v.Set("q", q)
 	}
@@ -525,6 +601,9 @@ func (s *Server) monitorPause(w http.ResponseWriter, r *http.Request, u ctxUser)
 	id, on := pathID(r, "id"), strings.HasSuffix(r.URL.Path, "/pause")
 	if err := s.Engine.Pause(r.Context(), u.Workspace.ID, id, on); err != nil {
 		return err
+	}
+	if on {
+		s.DNSCache.Forget(u.Workspace.ID, id)
 	}
 	s.flash(w, map[bool]string{true: "Monitor paused", false: "Monitor resumed"}[on], true)
 	return redirect(w, r, "/w/%d/monitors/%d", u.Workspace.ID, id)

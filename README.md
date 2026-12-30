@@ -4,7 +4,7 @@ Watches HTTP and HTTPS addresses, explains failures, and tells Slack or Telegram
 
 ![A monitor that is down: response time graph with outages in red, certificate, domain and DNS validity, and the incident with its alerts](docs/screenshot.png)
 
-- Phase timings (DNS, TCP, TLS, TTFB, download, redirects) and trends for 24 hours, 7, 30 and 90 days
+- Phase timings (DNS, TCP, TLS, TTFB, download, redirects) and interactive trends from one hour to 90 days
 - Incidents after a set number of failures in a row, with alerts that are retried and survive restarts
 - Certificate, DNS and domain registration details, and one warning per expiring certificate and channel
 - Workspaces with viewers, editors and owners, invitation links, and OpenID Connect sign-in
@@ -82,6 +82,8 @@ With compose.yaml, only `MONITOR_HOST` is needed, in the file `.env`. compose.ya
 | `MONITOR_DB` | Database file. Use a local disk, not a network share | `/data/monitor.db` |
 | `MONITOR_ALLOW_CIDRS` | Internal ranges that may be monitored, such as `10.0.0.0/8,192.168.1.0/24` | none |
 | `MONITOR_DNS` | Resolver for HTTP checks. `auto` selects `public` unless `MONITOR_ALLOW_CIDRS` is set, in which case it selects `system` | `auto` |
+| `MONITOR_DNS_CACHE_TTL` | How long HTTP checks may reuse resolved addresses. Use a duration such as `30s` or `5m`, or `0` to disable caching | `5m` |
+| `MONITOR_DEBUG` | Write one JSON line per diagnostic event for every outbound monitor check to stderr | `false` |
 | `MONITOR_TRUSTED_PROXIES` | Addresses of your reverse proxy, such as `172.31.250.2/32`. The app believes `X-Forwarded-For` only from these | none |
 | `HTTPS_PROXY`, `NO_PROXY` | Proxy for alerts, sign-in and registration lookups. Checks always connect directly | none |
 
@@ -89,13 +91,34 @@ Private, loopback and link-local addresses are blocked unless you allow them, be
 
 To trust a private certificate authority, mount its certificates and set `SSL_CERT_DIR=/etc/ssl/certs:/your/folder`.
 
+### Debugging HTTP checks
+
+Set `MONITOR_DEBUG=true` in the Compose `.env` file. Recreate the monitor service and follow its console from the host.
+
+```sh
+docker compose up -d monitor
+docker compose logs -f --no-log-prefix monitor
+```
+
+Group events by `check` within one process run. Each redirect increments `hop` starting at zero. Look for `dns.answer` for A and AAAA timings, `dns.selected` for the public winner, or `dns.system` for system resolution. A canceled lookup can finish logging after another resolver wins. Fields ending in `_us` are microseconds.
+
+The `response` event reports the status, HTTP version, bytes read, decompression, and selected cache indicators when supplied. A content length of -1 means unknown. The final `check.complete` event includes status and keyword checks, so a response can arrive successfully and still fail the monitor.
+
+Debug logs include hostnames and IP addresses. They omit URL paths and queries, credentials, cookies, payloads, and raw error messages. Logging can affect timings. Set `MONITOR_DEBUG=false` and rerun `docker compose up -d monitor` when finished.
+
 ### DNS for HTTP checks
 
-In public mode the monitor queries `1.1.1.1`, then `8.8.8.8` if needed, then the system resolver. Each public attempt has up to 400 ms. A server that times out without an address is skipped for five minutes. Single-label names and names under `.localhost`, `.local`, `.internal`, `.home.arpa`, `.lan` and `.corp` always use system DNS. Set `MONITOR_DNS=system` in Compose's `.env` for split DNS, confidential names or networks that block external DNS. Public mode can disclose other monitored and redirect hostnames to public resolvers.
+In public mode the monitor queries `1.1.1.1` and `8.8.8.8` in parallel and uses the first answer with addresses. The two lookups share a budget of up to 400 ms. If neither returns addresses, the monitor tries the system resolver. A server that times out without an address is skipped for five minutes. Single-label names and names under `.localhost`, `.local`, `.internal`, `.home.arpa`, `.lan` and `.corp` always use system DNS. Set `MONITOR_DNS=system` in Compose's `.env` for split DNS, confidential names or networks that block external DNS. Public mode can disclose other monitored and redirect hostnames to both public resolvers.
 
-Checks request IPv4 and IPv6 in parallel. After an IPv4 answer, the check waits up to 200 ms more for IPv6. If AAAA is absent or times out, later checks of that hostname on this monitor request only IPv4. This persists across restarts. Save the monitor to retry IPv6, including after a site moves to IPv6 only. Addresses themselves are looked up on every check.
+Checks request IPv4 and IPv6 in parallel. After an IPv4 answer, the check waits up to 200 ms more for IPv6. If AAAA is absent or times out, later checks of that hostname on this monitor request only IPv4. This persists across restarts. Save the monitor to retry IPv6, including after a site moves to IPv6 only.
 
-The separate DNS validity panel uses system DNS for its full record inventory, including AAAA. Its daily and manual refreshes do not contribute to response times.
+HTTP checks within a workspace share an in-memory cache for compatible lookups of the same host. The default lifetime is five minutes. Active entries refresh in the background after four minutes (80% of the configured lifetime). The configured lifetime is independent of DNS record TTLs, so short-lived DNS changes or failures may be missed. Set `MONITOR_DNS_CACHE_TTL=0` in Compose's `.env` and recreate the monitor service to resolve on every check.
+
+A failed refresh never extends expiry. Every connection checks the address policy, including cache hits. If all cached addresses fail to connect, the monitor invalidates the answer and retries once with fresh DNS before sending the request. Saving the monitor invalidates its cached names. Restarting empties the cache. With debug logging enabled, `dns.cache` shows hits, misses and age, `dns.refresh` reports background work and `dns.retry` identifies connection retries.
+
+The chart measures the DNS time each HTTP check waited, including cache hits. **Validity → DNS** shows the last actual probe lookup or background refresh, its duration, timestamp and resolver. These measurements reset on restart. The separate daily and manual DNS record inventory uses system DNS and includes AAAA. Its lookup time is shown separately.
+
+The monitor sends a fresh HTTP request for every check. Download time runs from the first response byte until the monitor finishes reading the body. The chart displays durations that round to zero milliseconds as `Download <1 ms`. A small response can already be buffered when the monitor reads it.
 
 ### Single sign-on (OpenID Connect)
 
@@ -178,7 +201,7 @@ Old backups still need the old key.
 
 ## What is stored, and for how long
 
-Recent checks: 25 hours, 16 bytes each. Trends: 7, 30 and 90 days. Failures too short to become an incident: 90 days. Incidents and alerts: always. For 100 monitors checked every minute, the measurements take about 4 MB.
+Individual checks are kept for seven days at 16 bytes each. Hourly trends are kept for 30 days. Three-hour trends and failures too short to become incidents are kept for 90 days. Incidents and alerts are kept indefinitely. For 100 monitors checked every minute, measurements take about 29 MiB.
 
 Alerts are delivered at least once: if the app is killed just after Slack or Telegram accepted a message, that message may be sent twice.
 
@@ -190,15 +213,19 @@ The body is encrypted and hidden after saving. Leave the field blank to keep it,
 
 ## Reading the response time graph
 
-The 24-hour, 7-day, 30-day and 90-day views group checks into 15 minutes, 2 hours, 6 hours and 24 hours respectively. The blue line shows the 95th percentile of successful checks in each group. The colours show the phases of that response. Hover over the graph for the group's time range, check count and timings.
+The graph opens at **24 hours**. The 1-hour, 6-hour and 24-hour views show individual checks. The 7-day view groups checks into 15 minutes, the 30-day view into one hour and the 90-day view into three hours.
 
-The graph starts at the monitor's first check. A dot marks a result too brief to draw at that scale. A complete daily group can still be wider than a six-hour group on the 30-day graph.
+Grouped views default to the **95th percentile**. You can also choose **Median** or **Maximum**. Each group uses one real successful check, so its coloured phases add up to the blue line. With fewer than 20 successes, the nearest-rank 95th percentile is the slowest success. Red marks show outages.
+
+Drag across the graph to zoom. A selection of up to 24 hours within the last seven days opens individual checks when available. Hover to see the time, status and phase timings. With the graph focused, use the arrow keys to inspect checks and + to zoom. **Reset zoom** or Escape restores the original view. The summary still covers the full selected period.
+
+Older history from before an upgrade may have only the 95th percentile at a coarser resolution. Median and maximum leave gaps there until new data fills the range.
 
 ## How often are monitor details updated?
 
-Every HTTPS check examines the certificate. Every HTTP or HTTPS check resolves the host. **Check now** runs another check.
+Every HTTPS check examines the certificate. HTTP and HTTPS checks can reuse a cached DNS answer. **Check now** runs another check.
 
-The **Domain** and **DNS** sections update every 24 hours. Failed DNS lookups retry after five minutes. Registration lookups use longer delays after failures. When a lookup fails, the section marks any retained details **Stale**. Expand a section to see the last successful check.
+The **Domain** registration and **DNS** record inventory update every 24 hours. Failed DNS inventory lookups retry after five minutes. Registration lookups use longer delays after failures. When a lookup fails, the section marks any retained details **Stale**. Expand a section to see the last successful check.
 
 Editors and owners can use **Refresh Domain** or **Refresh DNS** on active monitors. Each button has a five-minute cooldown. Monitors in the same workspace share the domain cooldown once the registered domain is known.
 

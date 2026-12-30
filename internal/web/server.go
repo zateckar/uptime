@@ -18,10 +18,12 @@ import (
 	"monitor/internal/engine"
 	"monitor/internal/enrich"
 	"monitor/internal/monitors"
+	"monitor/internal/probe"
 	"monitor/internal/store"
 )
 
 type Server struct {
+	DNSCache *probe.DNSCache
 	Cfg      config.Config
 	DB       *store.DB
 	Auth     *auth.Auth

@@ -110,6 +110,23 @@ func TestPhases(t *testing.T) {
 	}
 }
 
+func TestFreshJSONBody(t *testing.T) {
+	var requests atomic.Int32
+	s := serve(t, func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Cache-Control", "public, max-age=3600")
+		w.Header().Set("Content-Type", "application/json")
+		fmt.Fprintf(w, `{"revision":%d}`, requests.Add(1))
+	})
+	p := local(nil)
+	m := mon(s.URL)
+	for i := 1; i <= 2; i++ {
+		m.Keyword = fmt.Sprintf(`{"revision":%d}`, i)
+		r := p.Do(ctx, m)
+		want(t, "fresh JSON", r, 200)
+		t.Logf("response %d, download %d ms", i, r.Phases[check.Download])
+	}
+}
+
 func TestBadCertificates(t *testing.T) {
 	key, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	tmpl := &x509.Certificate{SerialNumber: big.NewInt(7), Subject: pkix.Name{CommonName: "old"}, DNSNames: []string{"example.com"},

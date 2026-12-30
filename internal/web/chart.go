@@ -15,7 +15,7 @@ import (
 
 const beats = 30
 
-var rangeNames = map[string]string{"24h": "24 hours", "7d": "7 days", "30d": "30 days", "90d": "90 days"}
+var rangeNames = map[string]string{"1h": "1 hour", "6h": "6 hours", "24h": "24 hours", "7d": "7 days", "30d": "30 days", "90d": "90 days"}
 
 func intervalLabel(step int64) string {
 	if step < 3600 {
@@ -268,7 +268,7 @@ func trendChart(bs []engine.Bucket, outs []engine.Outage, r engine.Range, now in
 	for i, t := range axisTimes(r, start, now, tz) {
 		if px := x(t.Unix()); px > L+14 && px < W-26 {
 			layout := "2 Jan"
-			if r.Tier == 0 {
+			if r.Raw() {
 				layout = "15:04"
 			}
 			class := "tick"
@@ -329,7 +329,9 @@ func trendChart(bs []engine.Bucket, outs []engine.Outage, r engine.Range, now in
 		default:
 			var parts []string
 			for p, v := range b.P95 {
-				if p != check.Redirects || v > 0 {
+				if p == check.Download && v == 0 {
+					parts = append(parts, "Download <1 ms")
+				} else if p != check.Redirects || v > 0 {
 					parts = append(parts, fmt.Sprintf("%s %d", check.PhaseNames[p], v))
 				}
 			}
@@ -373,10 +375,12 @@ func trendChart(bs []engine.Bucket, outs []engine.Outage, r engine.Range, now in
 func axisTimes(r engine.Range, start, now int64, tz *time.Location) (out []time.Time) {
 	t := time.Unix(start, 0).In(tz)
 	step := func(t time.Time) time.Time { return t.Add(4 * time.Hour) }
-	if r.Tier == 0 {
-		t = time.Date(t.Year(), t.Month(), t.Day(), t.Hour()/4*4, 0, 0, 0, tz)
+	if r.Raw() {
+		interval := time.Duration(r.Span/6) * time.Second
+		t = time.Date(t.Year(), t.Month(), t.Day(), 0, 0, 0, 0, tz)
+		step = func(t time.Time) time.Time { return t.Add(interval) }
 	} else {
-		days := map[int]int{1: 1, 2: 5, 3: 15}[r.Tier]
+		days := map[string]int{"7d": 1, "30d": 5, "90d": 15}[r.Name]
 		t = time.Date(t.Year(), t.Month(), t.Day(), 0, 0, 0, 0, tz)
 		step = func(t time.Time) time.Time { return t.AddDate(0, 0, days) }
 	}

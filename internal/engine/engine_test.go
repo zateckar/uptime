@@ -393,14 +393,14 @@ func TestRollAfterLongStop(t *testing.T) {
 		if err := f.Trends.Roll(ctx, now); err != nil {
 			t.Fatal(err)
 		}
-		for tier, want := range []int{0, 12, 4, 1} {
+		for tier, want := range []int{0, 0, 0, 0, 24, 8} {
 			if n := f.count("trend WHERE tier=" + string(rune('0'+tier))); n != want {
 				t.Errorf("run %d, tier %d: %d rows, want %d", i, tier, n, want)
 			}
 		}
 	}
-	if f.count("recent") != 0 {
-		t.Error("expired checks remain")
+	if f.count("recent") != 24 {
+		t.Error("four-day-old checks must remain available for zoom")
 	}
 	bs, err := f.Trends.Buckets(ctx, f.m.ID, Ranges[1], now)
 	if err != nil {
@@ -408,13 +408,13 @@ func TestRollAfterLongStop(t *testing.T) {
 	}
 	full, empty := 0, 0
 	for _, b := range bs {
-		if b.N == 24 && b.P95 != nil && b.P95[check.TTFB] == 10 {
+		if b.N == 3 && b.P95 != nil && b.P95[check.TTFB] == 10 {
 			full++
 		} else if b.N == 0 && b.P95 == nil {
 			empty++
 		}
 	}
-	if full != 12 || full+empty != len(bs) || f.count("outages") != 0 {
+	if full != 96 || full+empty != len(bs) || f.count("outages") != 0 {
 		t.Errorf("%d full, %d empty of %d; a gap must not be an outage", full, empty, len(bs))
 	}
 }
@@ -437,7 +437,7 @@ func TestFirstCheckSurvivesRollup(t *testing.T) {
 	f := setup(t)
 	const first = t0 + 19*3600 + 37
 	fill(f, first, first+600, 60)
-	for _, now := range []int64{first + 600, first + 2*86400} {
+	for _, now := range []int64{first + 600, first + 8*86400} {
 		if err := f.Trends.Roll(ctx, now); err != nil {
 			t.Fatal(err)
 		}
@@ -477,7 +477,7 @@ func TestRetention(t *testing.T) {
 	for tier, age := range map[int]int64{1: 7, 2: 30, 3: 90} {
 		f.exec("INSERT INTO trend VALUES(1,?,?,1,0,NULL),(1,?,?,1,0,NULL)", tier, now-(age+2)*86400, tier, now-(age-1)*86400)
 	}
-	fill(f, now-26*3600-3600, now, 600)
+	fill(f, now-170*3600, now, 600)
 	if err := f.Trends.Roll(ctx, now); err != nil {
 		t.Fatal(err)
 	}
@@ -487,8 +487,8 @@ func TestRetention(t *testing.T) {
 	if f.count("trend WHERE n=1") != 3 {
 		t.Error("trend retention")
 	}
-	if n := f.count("recent"); n != 25 {
-		t.Errorf("%d hours of checks kept, want 25", n)
+	if n := f.count("recent"); n != 168 {
+		t.Errorf("%d hours of checks kept, want 168", n)
 	}
 }
 
@@ -533,8 +533,8 @@ func TestStorageBudget(t *testing.T) {
 				return err
 			}
 		}
-		// hours as the engine writes them, three times over so old pages must be reused
-		for h := int64(0); h < 50; h++ {
+		// Full week of minute samples plus two expired hours.
+		for h := int64(0); h < 170; h++ {
 			for id := 1; id <= n; id++ {
 				var b []byte
 				for s := int64(0); s < 3600; s += 60 {
@@ -546,9 +546,9 @@ func TestStorageBudget(t *testing.T) {
 			}
 		}
 		for id := 1; id <= n; id++ {
-			for _, r := range Ranges[1:] {
+			for _, r := range Ranges[2:4] {
 				for at := t0 - r.Span; at < t0; at += r.Step {
-					if _, err := tx.Exec("INSERT INTO trend VALUES(?,?,?,60,0,?)", id, r.Tier, at, make([]byte, 12)); err != nil {
+					if _, err := tx.Exec("INSERT INTO trend VALUES(?,?,?,60,0,?)", id, r.Tier, at, make([]byte, 48)); err != nil {
 						return err
 					}
 				}
@@ -559,15 +559,15 @@ func TestStorageBudget(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := f.Trends.Roll(ctx, t0+50*3600); err != nil {
+	if err := f.Trends.Roll(ctx, t0+170*3600); err != nil {
 		t.Fatal(err)
 	}
 	f.exec("PRAGMA wal_checkpoint(TRUNCATE)")
 	st, _ := os.Stat(f.path)
 	mb := float64(st.Size()) / (1 << 20)
 	t.Logf("%.2f MB for %d monitors", mb, n)
-	if mb > 5 {
-		t.Error("over the 5 MB budget")
+	if mb > 40 {
+		t.Error("over the 40 MiB budget for seven days of raw data and full trends")
 	}
 }
 

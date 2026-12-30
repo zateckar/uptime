@@ -191,6 +191,7 @@ func (s *Server) monitorDelete(w http.ResponseWriter, r *http.Request, u ctxUser
 	if err := s.Repo.Delete(r.Context(), u.Workspace.ID, id); err != nil {
 		return err
 	}
+	s.DNSCache.Forget(u.Workspace.ID, id)
 	s.Engine.Reload(id)
 	s.flash(w, "Monitor deleted. Its incidents and alerts are kept.", true)
 	return redirect(w, r, "/w/%d/monitors", u.Workspace.ID)

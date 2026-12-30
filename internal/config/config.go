@@ -8,17 +8,21 @@ import (
 	"net/netip"
 	"net/url"
 	"os"
+	"strconv"
 	"strings"
+	"time"
 )
 
 type Config struct {
-	PublicDNS  bool
-	URL        *url.URL // address people open, from MONITOR_HOST
-	Listen, DB string
-	Key        []byte
-	AllowCIDRs []netip.Prefix // internal ranges that may be monitored
-	Proxies    []netip.Prefix // proxies whose X-Forwarded-For is believed
-	OIDC       *OIDC          // nil when single sign-on is off
+	DNSCacheTTL time.Duration
+	Debug       bool
+	PublicDNS   bool
+	URL         *url.URL // address people open, from MONITOR_HOST
+	Listen, DB  string
+	Key         []byte
+	AllowCIDRs  []netip.Prefix // internal ranges that may be monitored
+	Proxies     []netip.Prefix // proxies whose X-Forwarded-For is believed
+	OIDC        *OIDC          // nil when single sign-on is off
 }
 
 type OIDC struct {
@@ -53,6 +57,14 @@ func Load(getenv func(string) string) (Config, error) {
 		u.Scheme = "http"
 	}
 	c.URL = u
+	c.DNSCacheTTL, err = time.ParseDuration(or(getenv("MONITOR_DNS_CACHE_TTL"), "5m"))
+	if err != nil || c.DNSCacheTTL < 0 || (c.DNSCacheTTL > 0 && c.DNSCacheTTL < time.Second) {
+		return c, errors.New("MONITOR_DNS_CACHE_TTL must be 0 or a duration of at least 1s, such as 5m")
+	}
+	c.Debug, err = strconv.ParseBool(or(getenv("MONITOR_DEBUG"), "false"))
+	if err != nil {
+		return c, errors.New("MONITOR_DEBUG must be true or false")
+	}
 
 	if c.Key, err = ReadKey(getenv, "MONITOR_KEY"); err != nil {
 		return c, err
