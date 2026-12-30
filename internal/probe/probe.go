@@ -99,7 +99,7 @@ func (p *Prober) follow(ctx context.Context, m monitors.Monitor, res *Result) (u
 	var before time.Duration
 	for hop := 0; ; hop++ {
 		start := time.Now()
-		res.Phases = [check.Phases]uint16{check.Redirects: check.Ms(before)}
+		res.Phases = [check.Phases]uint32{check.Redirects: check.Ms(before)}
 		hopCtx := ctx
 		if logger := debugLog(ctx); logger != nil {
 			logger = logger.With("hop", hop, "origin", monitors.Origin(u))

@@ -32,7 +32,7 @@ CREATE TABLE monitor_channels(workspace_id INT NOT NULL, monitor_id INT, channel
   FOREIGN KEY(workspace_id, monitor_id) REFERENCES monitors(workspace_id, id) ON DELETE CASCADE,
   FOREIGN KEY(workspace_id, channel_id) REFERENCES channels(workspace_id, id) ON DELETE CASCADE) WITHOUT ROWID;
 
--- checks: 16 bytes each, see package check
+-- checks: 16 or 28 bytes each, see package check
 CREATE TABLE recent(monitor_id INT REFERENCES monitors ON DELETE CASCADE, hour INT, checks BLOB NOT NULL,
   PRIMARY KEY(monitor_id, hour)) WITHOUT ROWID;
 CREATE TABLE trend(monitor_id INT REFERENCES monitors ON DELETE CASCADE, tier INT, at INT, n INT NOT NULL,

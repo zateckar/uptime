@@ -87,9 +87,9 @@ func prepareChart(d *monitorData, bs []engine.Bucket, outs []engine.Outage, now 
 				}
 				b := engine.Bucket{Start: row[0], End: end, N: 1}
 				if row[3] == 0 {
-					b.P95 = new([check.Phases]uint16)
+					b.P95 = new([check.Phases]uint32)
 					for j, v := range row[6:] {
-						b.P95[j] = uint16(v)
+						b.P95[j] = uint32(v)
 					}
 				} else {
 					b.Failed = 1

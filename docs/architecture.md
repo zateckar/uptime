@@ -87,7 +87,7 @@ Dockerfile
 4. **Request.** TTFB runs from request written to first response byte.
 5. **Download.** Read at most 2 MiB, then test the status range and keyword.
 
-Every check opens a new connection, so all phases are real. One timeout covers the whole check.
+Every check opens a new connection, so all phases are real. One timeout covers the whole check and must be shorter than its interval. Trend groups wait for at least the configured timeout plus one minute before finalization.
 
 **Request bodies** are optional for POST, PUT, PATCH, DELETE and OPTIONS. The form normalises line endings to LF and accepts up to 16 KiB of UTF-8 text. The probe sends the text without parsing it or inferring a content type. Changing the body invalidates in-flight results and closes any open outage for the old settings.
 
@@ -118,16 +118,16 @@ Every check opens a new connection, so all phases are real. One timeout covers t
 
 | Data | Format | Kept |
 |---|---|---|
-| Recent checks | 16 bytes each, packed into one row per monitor and hour | 7 days |
+| Recent checks | 16 or 28 bytes each, packed into one row per monitor and hour | 7 days |
 | 7-day trend | 15-minute groups computed from recent checks | 7 days |
 | 30-day trend | one row per hour | 30 days |
 | 90-day trend | one row per 3 hours | 90 days |
 | Outages below the alert threshold | one small row each | 90 days |
 | **Incidents and alerts** | one small row each | **indefinitely** |
 
-**A recent check** is eight 16-bit numbers: second within the hour, DNS, TCP, TLS, TTFB, download, redirect time, and the status or error code. It feeds the heartbeats and the 24-hour graph.
+**A recent check** normally uses eight 16-bit numbers including the second within the hour, DNS, TCP, TLS, TTFB, download, redirect time, and the status or error code. If any phase exceeds 65,535 ms, the high bit of the seconds offset marks six 32-bit phase durations. The offset and status remain 16-bit. Database version 7 prevents older binaries from misreading mixed-width records. Existing history needs no rewrite.
 
-**A trend row** holds check and failure counts plus three successful checks selected by total duration at nearest-rank p50, p95 and maximum. The 48-byte payload stores three packed checks with second offsets relative to the UTC group start. Each representative preserves its timestamp, status and phases. New tiers use the existing blob column. Older p95-only groups remain readable until expiry when finer data is incomplete. Other metrics show gaps for these periods.
+**A trend row** holds check and failure counts plus three successful checks selected by total duration at nearest-rank p50, p95 and maximum. The payload stores three packed checks (48 to 84 bytes total) with second offsets relative to the UTC group start. Each representative preserves its timestamp, status and phases. New tiers use the existing blob column. Older p95-only groups remain readable until expiry when finer data is incomplete. Other metrics show gaps for these periods.
 
 The graph reads saved periods first and only decodes recent checks for the remaining periods. Groups use UTC boundaries. Readouts show the period in the user's time zone, clipped at the monitor's first check and the current time. The same start time limits the availability calculation.
 

@@ -118,6 +118,8 @@ A failed refresh never extends expiry. Every connection checks the address polic
 
 The chart measures the DNS time each HTTP check waited, including cache hits. **Validity → DNS** shows the last actual probe lookup or background refresh, its duration, timestamp and resolver. These measurements reset on restart. The separate daily and manual DNS record inventory uses system DNS and includes AAAA. Its lookup time is shown separately.
 
+Choose a check interval from 30 to 86,400 seconds. The timeout covers the whole check, including redirects. Set it to at least one second and less than the interval. For example, a 300-second interval allows a timeout of up to 299 seconds.
+
 The monitor sends a fresh HTTP request for every check. Download time runs from the first response byte until the monitor finishes reading the body. The chart displays durations that round to zero milliseconds as `Download <1 ms`. A small response can already be buffered when the monitor reads it.
 
 ### Single sign-on (OpenID Connect)
@@ -201,7 +203,9 @@ Old backups still need the old key.
 
 ## What is stored, and for how long
 
-Individual checks are kept for seven days at 16 bytes each. Hourly trends are kept for 30 days. Three-hour trends and failures too short to become incidents are kept for 90 days. Incidents and alerts are kept indefinitely. For 100 monitors checked every minute, measurements take about 29 MiB.
+**Upgrade note.** On first startup the monitor updates the database format to version 7 for longer timings. Existing checks remain readable. Keep a pre-upgrade backup if you need to roll back, since earlier binaries cannot open the upgraded database.
+
+Individual checks are kept for seven days. Each takes 16 bytes, or 28 bytes when any phase exceeds 65,535 ms. Hourly trends are kept for 30 days. Three-hour trends and failures too short to become incidents are kept for 90 days. Incidents and alerts are kept indefinitely. For 100 monitors checked every minute, measurements take about 29 MiB.
 
 Alerts are delivered at least once: if the app is killed just after Slack or Telegram accepted a message, that message may be sent twice.
 

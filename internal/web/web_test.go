@@ -133,7 +133,7 @@ func (a *app) monitor(ws int64, name, address string, headers ...monitors.Header
 
 func (a *app) record(m monitors.Monitor, code uint16) {
 	a.t.Helper()
-	if err := a.Engine.Record(ctx, m, probe.Result{Check: check.Check{At: a.now, Phases: [6]uint16{5, 10, 20, 100, 15, 0}, Code: code}}); err != nil {
+	if err := a.Engine.Record(ctx, m, probe.Result{Check: check.Check{At: a.now, Phases: [6]uint32{5, 10, 20, 100, 15, 0}, Code: code}}); err != nil {
 		a.t.Fatal(err)
 	}
 	a.now += 60
@@ -421,6 +421,21 @@ func form(over ...string) []string {
 	return extra
 }
 
+func TestLongMonitorTimeout(t *testing.T) {
+	a := newApp(t)
+	c := a.user("owner", false)
+	a.workspace("Shop", c)
+	const path = "/w/1/monitors/"
+	has(t, c.get(path+"new"), 200, `max="86399"`)
+	for _, invalid := range []string{"0", "300", "301"} {
+		has(t, c.post(path+"new", form("every", "300", "timeout", invalid)...), 422, `aria-invalid="true"`)
+	}
+	has(t, c.post(path+"new", form("every", "300", "timeout", "299")...), 303)
+	has(t, c.get(path+"1/edit"), 200, `value="299"`)
+	has(t, c.post(path+"1/edit", form("every", "86400", "timeout", "86399")...), 303)
+	has(t, c.get(path+"1/edit"), 200, `value="86399"`)
+}
+
 func TestMonitorForm(t *testing.T) {
 	a := newApp(t)
 	c := a.user("ada", false)
@@ -646,10 +661,10 @@ func TestHeartbeat(t *testing.T) {
 	}
 }
 
-func bucket(start int64, ph ...uint16) engine.Bucket {
+func bucket(start int64, ph ...uint32) engine.Bucket {
 	b := engine.Bucket{Start: start, End: start + 900, N: 15}
 	if ph != nil {
-		b.P95 = (*[6]uint16)(ph)
+		b.P95 = (*[6]uint32)(ph)
 	}
 	return b
 }

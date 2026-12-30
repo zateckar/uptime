@@ -6,12 +6,36 @@ import (
 	"testing"
 )
 
+func TestRollWaitsForLongCheck(t *testing.T) {
+	f := setup(t)
+	f.exec("UPDATE monitors SET every=600, timeout=500 WHERE id=1")
+	f.record(200)
+	end := int64(t0/3600+1) * 3600
+	if err := f.Trends.Roll(ctx, end+180); err != nil {
+		t.Fatal(err)
+	}
+	if f.count("trend WHERE tier=4") != 0 {
+		t.Fatal("finalized while check could be running")
+	}
+	f.now = end - 120
+	f.record(200)
+	if err := f.Trends.Roll(ctx, end+600); err != nil {
+		t.Fatal(err)
+	}
+	if f.count("trend WHERE tier=4 AND n=2") != 1 {
+		t.Fatal("late check missing")
+	}
+}
+
 func TestRollupRetainsRealSamples(t *testing.T) {
 	f := setup(t)
 	// Representatives are deliberately in the third hour of a three-hour period.
 	err := f.DB.Tx(ctx, func(tx *sql.Tx) error {
 		for i := 1; i <= 21; i++ {
-			c := check.Check{At: t0 + 7200 + int64(i*60), Code: uint16(200 + i), Phases: [6]uint16{uint16(i), 10, 20, 30}}
+			c := check.Check{At: t0 + 7200 + int64(i*60), Code: uint16(200 + i), Phases: [6]uint32{uint32(i), 10, 20, 30}}
+			if i == 20 {
+				c.Phases[check.TTFB] = 123456
+			}
 			if i == 21 {
 				c.Code = check.Failed | 503
 			}
@@ -50,7 +74,7 @@ func TestRollupRetainsRealSamples(t *testing.T) {
 				}
 				for j, want := range []int{10, 19, 20} {
 					c := b.Samples[j]
-					if c.At != t0+7200+int64(60*want) || int(c.Code) != 200+want || int(c.Phases[0]) != want {
+					if c.At != t0+7200+int64(60*want) || int(c.Code) != 200+want || int(c.Phases[0]) != want || (want == 20 && c.Phases[check.TTFB] != 123456) {
 						t.Fatalf("%s sample %d %+v", r.Name, j, c)
 					}
 				}

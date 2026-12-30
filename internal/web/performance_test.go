@@ -98,7 +98,7 @@ func BenchmarkPages(b *testing.B) {
 		for h := a.now/3600 - 24; h < a.now/3600; h++ {
 			var data []byte
 			for j := range 60 {
-				data = (check.Check{At: h*3600 + int64(j)*60, Code: 200, Phases: [6]uint16{5, 10, 20, uint16(i + j + 50), 5}}).Append(data)
+				data = (check.Check{At: h*3600 + int64(j)*60, Code: 200, Phases: [6]uint32{5, 10, 20, uint32(i + j + 50), 5}}).Append(data)
 			}
 			a.exec("INSERT INTO recent VALUES(?,?,?)", m.ID, h, data)
 		}

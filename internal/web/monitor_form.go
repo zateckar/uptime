@@ -74,7 +74,7 @@ func (s *Server) monitorFormView(w http.ResponseWriter, r *http.Request, u ctxUs
 	d := monitorFormData{WS: u.Workspace.ID, ID: m.ID, Name: m.Name, Headers: append(hs, headerRow{}, headerRow{}), HeadersErr: errs["headers"], Rows: [][]field{
 		{f("name", "Name", "", "", 0, 0)},
 		{address},
-		{method, f("every", "Check interval (s)", "number", "", 30, 86400), f("timeout", "Timeout (s)", "number", "", 1, 60)},
+		{method, f("every", "Check interval (s)", "number", "", 30, monitors.MaxInterval), f("timeout", "Timeout (s)", "number", "Shorter than the interval", 1, monitors.MaxInterval-1)},
 		{f("expect", "Expected status", "", "Example 200-299,404", 0, 0), keyword, f("threshold", "Consecutive failures", "number", "Before opening an incident", 1, 20)},
 		{f("redirects", "Maximum redirects", "number", "0 disables redirects", 0, 10), f("cert_days", "Certificate warning (days)", "number", "Before expiry", 1, 90)},
 	}}

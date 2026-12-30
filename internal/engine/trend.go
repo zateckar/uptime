@@ -4,7 +4,6 @@ package engine
 import (
 	"context"
 	"database/sql"
-	"encoding/binary"
 	"encoding/json"
 	"errors"
 
@@ -47,7 +46,7 @@ const (
 type Bucket struct {
 	Start, End int64
 	N, Failed  int
-	P95        *[check.Phases]uint16
+	P95        *[check.Phases]uint32
 	Samples    *[3]check.Check
 	Raw        []check.Check // per-check views use the same read as availability
 	Legacy     bool
@@ -257,7 +256,7 @@ func (t *Trends) Checks(ctx context.Context, id, from, to int64) ([]check.Check,
 	return out, err
 }
 
-// New tiers store three 16-byte samples in the existing blob. Offsets
+// New tiers store three samples in the existing blob. Offsets
 // are relative to the bucket start (up to three hours), not a UTC hour.
 func packSamples(b Bucket) []byte {
 	if b.Samples == nil {
@@ -265,9 +264,7 @@ func packSamples(b Bucket) []byte {
 	}
 	var data []byte
 	for _, c := range b.Samples {
-		i := len(data)
-		data = c.Append(data)
-		binary.LittleEndian.PutUint16(data[i:], uint16(c.At-b.Start))
+		data = c.AppendFrom(data, b.Start)
 	}
 	return data
 }
@@ -294,8 +291,8 @@ func (t *Trends) saved(ctx context.Context, id int64, r Range, from int64) (map[
 			if v, ok := check.UnpackPhases(p); ok {
 				b.P95 = &v
 			}
-		} else if len(p) == 3*check.Size {
-			b.Samples = (*[3]check.Check)(check.Decode(b.Start/3600, p))
+		} else if samples := check.Decode(b.Start/3600, p); len(samples) == 3 {
+			b.Samples = (*[3]check.Check)(samples)
 			b.P95 = &b.Samples[1].Phases
 		}
 		out[b.Start] = b
@@ -412,10 +409,16 @@ func (t *Trends) Roll(ctx context.Context, now int64) error {
 }
 
 func roll(ctx context.Context, tx *sql.Tx, id, now int64) error {
+	// Checks are timestamped at their start. Allow the full timeout plus
+	// a minute for the result to be written before finalizing a bucket.
+	var timeout int64
+	if err := tx.QueryRowContext(ctx, "SELECT timeout FROM monitors WHERE id=?", id).Scan(&timeout); err != nil {
+		return err
+	}
 	for _, r := range Ranges[2:4] {
 		// Every rollup step is an integer number of hours. Exclude both
 		// saved periods and the unsettled one before reading packed checks.
-		end := (now - settle) / r.Step * r.Step
+		end := (now - max(settle, timeout+60)) / r.Step * r.Step
 		var from int64
 		if err := tx.QueryRowContext(ctx, "SELECT coalesce(max(at)+?,0) FROM trend WHERE monitor_id=? AND tier=?", r.Step, id, r.Tier).Scan(&from); err != nil {
 			return err

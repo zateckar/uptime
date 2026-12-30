@@ -18,6 +18,8 @@ import (
 	"monitor/internal/store"
 )
 
+const MaxInterval = 86400
+
 var Methods = []string{"GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"}
 
 var ErrNotFound = errors.New("not found")
@@ -129,8 +131,8 @@ func Validate(m *Monitor) FieldErrors {
 			e[field] = fmt.Sprintf("Enter a number from %d to %d%s.", lo, hi, unit)
 		}
 	}
-	between("every", m.Every, 30, 86400, " seconds")
-	between("timeout", m.Timeout, 1, 60, " seconds")
+	between("every", m.Every, 30, MaxInterval, " seconds")
+	between("timeout", m.Timeout, 1, MaxInterval-1, " seconds")
 	if e["timeout"] == "" && m.Timeout >= m.Every {
 		e["timeout"] = "The timeout must be shorter than the interval."
 	}

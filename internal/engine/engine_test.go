@@ -76,7 +76,7 @@ func (f *fixture) count(q string) (n int) {
 }
 
 func (f *fixture) result(code uint16) probe.Result {
-	return probe.Result{Check: check.Check{At: f.now, Phases: [6]uint16{1, 2, 3, 4, 5, 0}, Code: code}}
+	return probe.Result{Check: check.Check{At: f.now, Phases: [6]uint32{1, 2, 3, 4, 5, 0}, Code: code}}
 }
 
 func (f *fixture) record(code uint16) {
@@ -374,7 +374,7 @@ func fill(f *fixture, from, to, every int64) {
 	f.t.Helper()
 	err := f.DB.Tx(ctx, func(tx *sql.Tx) error {
 		for at := from; at < to; at += every {
-			if err := f.Trends.Append(ctx, tx, f.m.ID, check.Check{At: at, Phases: [6]uint16{0, 0, 0, 10}, Code: 200}); err != nil {
+			if err := f.Trends.Append(ctx, tx, f.m.ID, check.Check{At: at, Phases: [6]uint32{0, 0, 0, 10}, Code: 200}); err != nil {
 				return err
 			}
 		}
@@ -538,7 +538,7 @@ func TestStorageBudget(t *testing.T) {
 			for id := 1; id <= n; id++ {
 				var b []byte
 				for s := int64(0); s < 3600; s += 60 {
-					b = check.Check{At: s, Phases: [6]uint16{9, 9, 9, 9, 9, 0}, Code: 200}.Append(b)
+					b = check.Check{At: s, Phases: [6]uint32{9, 9, 9, 9, 9, 0}, Code: 200}.Append(b)
 				}
 				if _, err := tx.Exec("INSERT INTO recent VALUES(?,?,?)", id, t0/3600+h, b); err != nil {
 					return err
