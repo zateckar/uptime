@@ -443,8 +443,8 @@ func TestMonitorForm(t *testing.T) {
 	ws := a.workspace("A", c)
 	base := fmt.Sprintf("/w/%d/monitors", ws)
 	w := c.post(base+"/new", form("url", "ftp://x", "every", "abc", "hn", "Authorization", "hv", "typed-secret", "hs", "")...)
-	has(t, w, 422, "Enter an address starting with", "Enter a number from 30 to 86400", `value="ftp://x"`, `value="abc"`, `aria-invalid="true"`, "Enter new header values again", `value="Authorization"`)
-	lacks(t, w, "typed-secret")
+	has(t, w, 422, "Enter an address starting with", "Enter a number from 30 to 86400", `value="ftp://x"`, `value="abc"`, `aria-invalid="true"`, `value="Authorization"`)
+	has(t, w, 422, `value="typed-secret"`)
 	has(t, c.post(base+"/new", form("hn", "X-Key", "hv", "", "hs", "")...), 422, "Enter a value for X-Key.")
 
 	w = c.post(base+"/new", form("hn", "Authorization", "hv", "s3cret-value", "hs", "")...)
@@ -452,8 +452,8 @@ func TestMonitorForm(t *testing.T) {
 		t.Fatalf("%d %s", w.Code, l)
 	}
 	page := c.get(base + "/1/edit")
-	has(t, page, 200, `value="Authorization"`, "Stored. Type to replace.")
-	lacks(t, page, "s3cret-value")
+	has(t, page, 200, `value="Authorization"`, `value="s3cret-value"`)
+	lacks(t, page, `name="hv" type="password"`)
 	a.exec("PRAGMA wal_checkpoint(TRUNCATE)")
 	if b, _ := os.ReadFile(a.path); bytes.Contains(b, []byte("s3cret-value")) {
 		t.Error("the header value is stored in plain text")
@@ -605,8 +605,8 @@ func TestProbeLookupTiming(t *testing.T) {
 
 func TestBadgePrecision(t *testing.T) {
 	for down, want := range map[int64]string{1: "99.99%", 60: "99.93%", 432: "99.5%", 28800: "66.67%", 86400: "0%"} {
-		if got := (Summary{watchedSeconds: 86400, Downtime: down}).badge(); got != want {
-			t.Errorf("%d seconds down: got %s, want %s", down, got, want)
+		if got := (Summary{checks: 86400, failed: down}).badge(); got != want {
+			t.Errorf("%d failed checks: got %s, want %s", down, got, want)
 		}
 	}
 }
@@ -637,14 +637,36 @@ func TestAvailabilityBadge(t *testing.T) {
 	if len(match) != 2 || match[1] == "100%" {
 		t.Fatal("missing downtime after gap")
 	}
-	has(t, w, 200, badge("Up", "85.71%"))
+	has(t, w, 200, badge("Up", "50%"))
 	if err := a.Engine.Pause(ctx, ws, m.ID, true); err != nil {
 		t.Fatal(err)
 	}
-	has(t, c.get(base), 200, badge("Paused", "85.71%"))
+	has(t, c.get(base), 200, badge("Paused", "50%"))
 	a.now += 2 * 86400
 	c.post("/login", "login", "ada", "password", pw)
 	has(t, c.get(base+"?r=7d"), 200, badge("Paused", "–"))
+}
+
+func TestFailedPauseResume(t *testing.T) {
+	a := newApp(t)
+	c := a.user("ada", false)
+	ws := a.workspace("A", c)
+	m := a.monitor(ws, "Shop", "https://shop.example.com/")
+	path := fmt.Sprintf("/w/%d/monitors/%d", ws, m.ID)
+	a.record(m, check.Failed|503)
+	for _, paused := range []bool{true, false} {
+		if err := a.Engine.Pause(ctx, ws, m.ID, paused); err != nil {
+			t.Fatal(err)
+		}
+		a.now += 450
+		state := "Failing"
+		if paused {
+			state = "Paused"
+		}
+		has(t, c.get(path), 200, state+" · 0% availability", "<dd>0.000%</dd>")
+	}
+	a.record(m, 200)
+	has(t, c.get(path), 200, "Up · 50% availability", "<dd>50.000%</dd>")
 }
 
 func TestHeartbeat(t *testing.T) {
@@ -716,7 +738,7 @@ func TestSummarize(t *testing.T) {
 	const now = t0 + 86400
 	bs := []engine.Bucket{bucket(t0, 10, 0, 0, 0, 0, 0), bucket(now-900, 1, 2, 3, 4, 5, 6)}
 	s := summarize(bs, []engine.Outage{{Started: t0 - 600, Ended: t0 + 600}, {Started: now - 120}}, t0, now)
-	if s.Availability != "99.167%" || s.Downtime != 720 || s.Outages != 2 || s.HighestP95 != 21 {
+	if s.Availability != "100%" || s.Downtime != 720 || s.Outages != 2 || s.HighestP95 != 21 {
 		t.Errorf("%+v", s)
 	}
 	if s := summarize(bs, nil, t0, now); s.Availability != "100%" {
@@ -729,7 +751,7 @@ func TestSummarize(t *testing.T) {
 		t.Errorf("%+v", s)
 	}
 	// Added an hour ago and down for half of it.
-	if s := summarize([]engine.Bucket{{Start: t0}, bucket(now - 3600)}, []engine.Outage{{Started: now - 1800}}, t0, now); s.Availability != "50.000%" {
+	if s := summarize([]engine.Bucket{{Start: t0}, {Start: now - 3600, N: 2, Failed: 1}}, []engine.Outage{{Started: now - 1800}}, t0, now); s.Availability != "50.000%" {
 		t.Errorf("%+v", s)
 	}
 }
@@ -742,6 +764,10 @@ func TestAppOffDuringOutage(t *testing.T) {
 		b := engine.Bucket{Start: s, End: s + 900}
 		if h := (s - t0) / 3600; h < 6 || h >= 18 { // off from hour 6 to 18
 			b = bucket(s, 0, 0, 0, 10, 0, 0)
+			if h == 5 || h == 18 {
+				b.Failed = b.N
+				b.P95 = nil
+			}
 		}
 		bs = append(bs, b)
 	}
@@ -845,7 +871,7 @@ func TestChannelPages(t *testing.T) {
 	c := a.user("ada", false)
 	base := fmt.Sprintf("/w/%d/channels", a.workspace("A", c))
 	has(t, c.get(base+"/new?kind=2"), 200, "Add Telegram channel", "Bot token", "Chat", `type="password" value="" autocomplete="new-password"`)
-	has(t, c.get(fmt.Sprintf("/w/%d/monitors/new", 1)), 200, `aria-label="Header 0 value" autocomplete="new-password"`)
+	has(t, c.get(fmt.Sprintf("/w/%d/monitors/new", 1)), 200, `aria-label="Header 0 value" autocomplete="off"`)
 	has(t, c.post(base+"/new", "kind", "1", "name", "Ops", "url", "https://evil.example/x"), 422, "Enter the webhook address from Slack", `value="Ops"`)
 	hook := "https://hooks.slack.com/services/T/B/s3cret"
 	if w := c.post(base+"/new", "kind", "1", "name", "Ops", "url", hook); w.Code != 303 {

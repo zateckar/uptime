@@ -34,6 +34,7 @@ type Header struct{ Name, Value string }
 type Monitor struct {
 	HasRefs                                        bool
 	URLTemplate                                    string
+	SecretValues                                   []string
 	SecretRules                                    []string
 	SkipAAAA                                       string // newline-delimited hostnames learned by this revision
 	ID, Workspace, Revision                        int64
@@ -48,7 +49,7 @@ type Monitor struct {
 
 // Defaults returns the settings of a new monitor.
 func Defaults() Monitor {
-	return Monitor{Method: "GET", Expect: "200-299", Every: 60, Timeout: 10, Redirects: 5, Threshold: 3, CertDays: 14}
+	return Monitor{Method: "GET", Expect: "200-299", Every: 60, Timeout: 10, Redirects: 0, Threshold: 3, CertDays: 14}
 }
 
 func (m Monitor) Host() string {

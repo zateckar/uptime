@@ -3,11 +3,13 @@ package probe
 import (
 	"bytes"
 	"context"
+	"crypto/x509"
 	"encoding/json"
 	"errors"
 	"log/slog"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 
@@ -35,11 +37,19 @@ func TestDebugTrace(t *testing.T) {
 	m.ID, m.Workspace, m.Method, m.Body = 12, 7, "POST", "secret-body"
 	m.Headers = []monitors.Header{{Name: "Authorization", Value: "Bearer secret-key"}}
 	m.Keyword = "secret-response"
+	m.SecretValues = []string{"secret-key", "secret-token", "secret-body", "secret-response"}
 	want(t, "redirect", p.Do(ctx, m), 200)
 	p.Dial = func(context.Context, string, string) (net.Conn, error) { return nil, errors.New("secret-error") }
 	want(t, "failed", p.Do(ctx, m), check.Failed|check.CodeConnect)
-	if strings.Contains(logs.String(), "secret") {
-		t.Fatal("private data in debug log")
+	for _, v := range append(m.SecretValues, "secret-error") {
+		if strings.Contains(logs.String(), v) {
+			t.Fatal("private data in debug log")
+		}
+	}
+	for _, part := range []string{"secret-first?secret-query", "secret-cookie", "secret-header", "secret-path?token=[REDACTED]", "Bearer [REDACTED]", `"body":"[REDACTED]"`, "User-Agent", "Content-Length"} {
+		if !strings.Contains(logs.String(), part) {
+			t.Errorf("missing %s", part)
+		}
 	}
 	var events []string
 	for _, line := range bytes.Split(bytes.TrimSpace(logs.Bytes()), []byte("\n")) {
@@ -86,6 +96,43 @@ func TestDebugDNS(t *testing.T) {
 	for _, part := range []string{`"skip_aaaa":true`, `"type":"A"`, `"type":"AAAA"`, `"resolver":"system"`, `"lookup_us":`, `"addresses":["127.0.0.1"]`, `"suppress_aaaa":true`} {
 		if !strings.Contains(logs.String(), part) {
 			t.Errorf("missing %s: %s", part, logs.String())
+		}
+	}
+}
+
+func TestRedactEscaped(t *testing.T) {
+	hide := redactor([]string{"abc", "abc+&\" xyz"})
+	for _, v := range []string{`abc+&" xyz`, `abc%2B%26%22+xyz`, `abc+&%22%20xyz`, `abc+\u0026\" xyz`} {
+		if got := hide("public " + v); got != "public [REDACTED]" {
+			t.Error(got)
+		}
+	}
+}
+
+func TestDebugHTTPS(t *testing.T) {
+	var logs bytes.Buffer
+	s := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("X-Echo", r.Header.Get("Authorization"))
+		w.Write([]byte("public response: private+key"))
+	}))
+	s.EnableHTTP2 = true
+	s.StartTLS()
+	defer s.Close()
+	roots := x509.NewCertPool()
+	roots.AddCert(s.Certificate())
+	p := local(roots)
+	p.Debug = slog.New(slog.NewJSONHandler(&logs, &slog.HandlerOptions{Level: slog.LevelDebug}))
+	m := mon("https://example.com:" + port(s) + "/test?token=private%2Bkey")
+	m.SecretValues = []string{"private+key"}
+	m.Headers = []monitors.Header{{Name: "Authorization", Value: "Bearer private+key"}, {Name: "X-Test", Value: "public header"}}
+	m.Method, m.Body = "POST", "public request: private+key"
+	want(t, "https", p.Do(ctx, m), 200)
+	if strings.Contains(logs.String(), "private") {
+		t.Fatal("secret leaked")
+	}
+	for _, part := range []string{`"first_record_us":`, `"verify_us":`, `"resumed":false`, "public header", "public request: [REDACTED]", "public response: [REDACTED]", "/test?token=[REDACTED]", `"X-Echo":["Bearer [REDACTED]"]`} {
+		if !strings.Contains(logs.String(), part) {
+			t.Errorf("missing %s", part)
 		}
 	}
 }

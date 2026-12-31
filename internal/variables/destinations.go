@@ -9,11 +9,26 @@ import (
 )
 
 type rules struct {
-	hosts, paths    []string
-	slack, telegram bool
+	hosts, paths, fragments []string
+	slack, telegram         bool
 }
 
 var domain = regexp.MustCompile("^(?:[*][.])?[a-z0-9-]+(?:[.][a-z0-9-]+)*(?::[0-9]+)?$")
+
+// Record ambiguous new fragments explicitly. Existing single-label hosts
+// and previously approved paths must retain their narrower meaning.
+func newRules(raw string) string {
+	parts := strings.FieldsFunc(raw, func(c rune) bool { return c == ',' || c == '\n' })
+	for i, part := range parts {
+		text := strings.TrimSpace(part)
+		lower := strings.ToLower(text)
+		word := domain.MatchString(lower) && !strings.ContainsAny(lower, ".:") && lower != "slack" && lower != "telegram"
+		if word || len(parts) == 1 && strings.HasPrefix(text, "/") && !strings.Contains(text, "*") {
+			parts[i] = "contains:" + text
+		}
+	}
+	return strings.Join(parts, "\n")
+}
 
 func parseRules(raw string) (rules, error) {
 	var r rules
@@ -30,22 +45,30 @@ func parseRules(raw string) (rules, error) {
 			r.telegram = true
 			continue
 		}
-		if strings.HasPrefix(text, "/") || strings.HasPrefix(text, "*") && !strings.HasPrefix(text, "*.") {
-			if !strings.Contains(text, "/") || strings.ContainsAny(text, "?#\\") {
-				return r, Problem("Use a path such as *realms/standard/.well-known*.")
+		// Preserve existing host and wildcard path restrictions. The explicit
+		// prefix disambiguates substrings that look like hosts or services.
+		if fragment, ok := strings.CutPrefix(text, "contains:"); ok {
+			if fragment == "" {
+				return r, Problem("Enter a nonempty URL substring after contains:.")
 			}
+			r.fragments = append(r.fragments, fragment)
+			continue
+		}
+		if (strings.HasPrefix(text, "*") && !strings.HasPrefix(text, "*.") || strings.HasPrefix(text, "/")) && strings.Contains(text, "/") && !strings.ContainsAny(text, "?#\\") {
 			r.paths = append(r.paths, text)
 			continue
 		}
 		host := strings.ToLower(strings.TrimPrefix(text, "https://"))
 		host = strings.TrimSuffix(host, "/")
 		if !domain.MatchString(host) {
-			return r, Problem("Enter a host such as *.example.com, a path on a separate line, Slack or Telegram.")
+			r.fragments = append(r.fragments, text)
+			continue
 		}
 		if h, p, found := strings.Cut(host, ":"); found {
 			port, err := strconv.Atoi(p)
 			if err != nil || port < 1 || port > 65535 {
-				return r, Problem("Choose a port from 1 to 65535.")
+				r.fragments = append(r.fragments, text)
+				continue
 			}
 			if port == 443 {
 				host = h
@@ -87,6 +110,11 @@ func (r rules) allows(u *url.URL, service string) bool {
 	if u == nil || u.Scheme != "https" || u.User != nil {
 		return false
 	}
+	for _, fragment := range r.fragments {
+		if strings.Contains(u.String(), fragment) {
+			return true
+		}
+	}
 	host := authority(u)
 	allowed := false
 	for _, pattern := range r.hosts {
@@ -124,7 +152,7 @@ func (s *Set) Authorize(u *url.URL, service string, owner bool) error {
 		if err != nil {
 			return err
 		}
-		if len(r.hosts) == 0 && !r.slack && !r.telegram {
+		if len(r.hosts) == 0 && len(r.fragments) == 0 && !r.slack && !r.telegram {
 			if !owner {
 				return Problem("Ask an owner to approve the first destination for " + name + ".")
 			}
@@ -145,7 +173,7 @@ func (s *Set) Authorize(u *url.URL, service string, owner bool) error {
 			s.Used[name] = v
 		}
 		if !r.allows(u, service) {
-			return Problem("Destination not allowed for " + name + ". Check the secret’s HTTPS host, path or service.")
+			return Problem("Destination not allowed for " + name + ". Check the secret’s HTTPS URL or service.")
 		}
 	}
 	return nil

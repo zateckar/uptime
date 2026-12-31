@@ -111,6 +111,15 @@ func (d monitorData) liveInputs(name, zone string) any {
 	return []any{zone, d.WS, d.RangeKey, d.Tiles, samples}
 }
 
+// A pause or target edit can close an incident without a passing check.
+func latestState(paused bool, o *engine.Outage, cs []check.Check) engine.State {
+	st := engine.StateOf(paused, o, len(cs) > 0)
+	if st == engine.Up && !cs[len(cs)-1].OK() {
+		return engine.Failing
+	}
+	return st
+}
+
 func stateView(st engine.State) St {
 	return St{map[engine.State]string{engine.Down: "down", engine.Failing: "failing", engine.Up: "up", engine.Pending: "wait", engine.Paused: "paused"}[st], st.String()}
 }
@@ -183,15 +192,6 @@ func (s *Server) monitorPage(w http.ResponseWriter, r *http.Request, u ctxUser) 
 	if rg.Raw() {
 		d.MetricLabel = "Response time"
 	}
-	down, failing := 0, 0
-	for _, m := range all {
-		switch engine.StateOf(m.Paused, open[m.ID], true) {
-		case engine.Down:
-			down++
-		case engine.Failing:
-			failing++
-		}
-	}
 	filter := strings.ToLower(q)
 	var ids []int64
 	var list []*monitors.Monitor
@@ -201,7 +201,7 @@ func (s *Server) monitorPage(w http.ResponseWriter, r *http.Request, u ctxUser) 
 		if match {
 			list = append(list, m)
 		}
-		if match || m.ID == id {
+		if !switching || m.ID == id {
 			ids = append(ids, m.ID)
 		}
 	}
@@ -209,12 +209,21 @@ func (s *Server) monitorPage(w http.ResponseWriter, r *http.Request, u ctxUser) 
 	if err != nil {
 		return err
 	}
+	down, failing := 0, 0
+	for _, m := range all {
+		switch latestState(m.Paused, open[m.ID], recent[m.ID]) {
+		case engine.Down:
+			down++
+		case engine.Failing:
+			failing++
+		}
+	}
 	// With no outages, any measured time is 100%. Read full coverage
-	// only for outages and the first check at the current second.
+	// only for outages or a failure recorded during the page read.
 	var need []int64
 	for _, m := range list {
 		cs := recent[m.ID]
-		if len(history[m.ID]) > 0 || len(cs) == 1 && cs[0].At == now {
+		if len(history[m.ID]) > 0 || slices.ContainsFunc(cs, func(c check.Check) bool { return !c.OK() && c.At >= start }) {
 			need = append(need, m.ID)
 		}
 	}
@@ -224,14 +233,14 @@ func (s *Server) monitorPage(w http.ResponseWriter, r *http.Request, u ctxUser) 
 	}
 	for _, m := range list {
 		cs := recent[m.ID]
-		st := engine.StateOf(m.Paused, open[m.ID], len(cs) > 0)
+		st := latestState(m.Paused, open[m.ID], cs)
 		t := tile{ID: m.ID, Name: m.Name, URL: m.Address(), Link: link(m.ID, rg.Name), State: stateView(st), checks: cs, Paused: m.Paused, loc: u.Location(), order: int(st) * 2}
 		t.Health = t.State.Class
 		t.Availability = "–"
 		if bs, ok := coverage[m.ID]; ok {
 			engine.MarkGaps(bs, m.Every, now)
 			t.Availability = summarize(bs, history[m.ID], start, now).badge()
-		} else if len(cs) > 0 && cs[len(cs)-1].At >= start/day.Step*day.Step {
+		} else if len(cs) > 0 && cs[len(cs)-1].At >= start {
 			t.Availability = "100%"
 		}
 		if _, soon := expiring[m.ID]; soon && st == engine.Up {
@@ -255,7 +264,7 @@ func (s *Server) monitorPage(w http.ResponseWriter, r *http.Request, u ctxUser) 
 		if !switching && r.Header.Get("X-Live") != "" {
 			cursor = r.Header.Get("X-Chart")
 		}
-		if err := s.monitorDetail(ctx, u, &d, rg, open[id], len(recent[id]) > 0, cursor); err != nil {
+		if err := s.monitorDetail(ctx, u, &d, rg, open[id], recent[id], cursor); err != nil {
 			return err
 		}
 		if !m.IsIP() && strings.Contains(m.Host(), ".") {
@@ -293,7 +302,7 @@ func (s *Server) monitorPage(w http.ResponseWriter, r *http.Request, u ctxUser) 
 		Foot: []string{plural(int64(len(all)), "monitor", "monitors"), sprintf("%d down", down), sprintf("%d failing", failing)}})
 }
 
-func (s *Server) monitorDetail(ctx context.Context, u ctxUser, d *monitorData, rg engine.Range, o *engine.Outage, checked bool, cursor string) error {
+func (s *Server) monitorDetail(ctx context.Context, u ctxUser, d *monitorData, rg engine.Range, o *engine.Outage, cs []check.Check, cursor string) error {
 	m, c := d.M, s.clock(u)
 	bs, err := s.Engine.Trends.Buckets(ctx, m.ID, rg, c.now)
 	if err != nil {
@@ -305,11 +314,11 @@ func (s *Server) monitorDetail(ctx context.Context, u ctxUser, d *monitorData, r
 	if err != nil {
 		return err
 	}
-	d.State = stateView(engine.StateOf(m.Paused, o, checked))
+	d.State = stateView(latestState(m.Paused, o, cs))
 	switch {
 	case o != nil:
 		d.Why = check.Reason(o.Code) + ", since " + c.soon(o.Started)
-	case !checked && !m.Paused:
+	case len(cs) == 0 && !m.Paused:
 		d.State.Text = "Waiting for the first check"
 	}
 

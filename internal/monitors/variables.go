@@ -89,6 +89,11 @@ func resolve(s *variables.Set, m Monitor, owner bool) (Monitor, error) {
 			return Monitor{}, err
 		}
 		m.SecretRules = s.Secrets
+		for _, v := range s.Used {
+			if v.Secret && v.Value != "" {
+				m.SecretValues = append(m.SecretValues, v.Value)
+			}
+		}
 	}
 	return m, nil
 }

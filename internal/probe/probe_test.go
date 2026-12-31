@@ -63,7 +63,7 @@ func local(roots *x509.CertPool) *Prober {
 
 func mon(url string) monitors.Monitor {
 	m := monitors.Defaults()
-	m.URL, m.Timeout = url, 5
+	m.URL, m.Timeout, m.Redirects = url, 5, 5
 	return m
 }
 
@@ -315,8 +315,8 @@ func TestRedirectsOffAndMethods(t *testing.T) {
 		}
 		method.Store(r.Method)
 	})
-	m := mon(s.URL + "/302")
-	m.Redirects = 0
+	m := monitors.Defaults()
+	m.URL = s.URL + "/302"
 	want(t, "off", local(nil).Do(ctx, m), check.Failed|302)
 	m.Expect = "302"
 	want(t, "off, expected", local(nil).Do(ctx, m), 302)

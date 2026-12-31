@@ -91,7 +91,7 @@ func heartbeat(cs []check.Check, paused bool, tz *time.Location) template.HTML {
 // Summary describes a range in a few numbers.
 type Summary struct {
 	Availability   string
-	watchedSeconds int64
+	checks, failed int64
 	Downtime       int64 // seconds
 	Outages        int
 	HighestP95     int // -1 when no check passed
@@ -126,6 +126,8 @@ func summarize(bs []engine.Bucket, outs []engine.Outage, from, to int64) Summary
 	s := Summary{Availability: "–", HighestP95: -1}
 	first := int64(-1)
 	for _, b := range bs {
+		s.checks += int64(b.N)
+		s.failed += int64(b.Failed)
 		if b.N > 0 && first < 0 {
 			first = max(b.Start, from)
 		}
@@ -146,26 +148,24 @@ func summarize(bs []engine.Bucket, outs []engine.Outage, from, to int64) Summary
 			s.Downtime += length(watched(bs, max(o.Started, from), end))
 		}
 	}
-	total := length(watched(bs, first, to))
-	if first < 0 || total <= 0 {
+	switch {
+	case s.checks == 0:
 		return s
-	}
-	s.watchedSeconds = total
-	switch v := 100 * (1 - float64(s.Downtime)/float64(total)); {
-	case s.Downtime == 0:
+	case s.failed == 0:
 		s.Availability = "100%"
 	default:
-		s.Availability = strconv.FormatFloat(min(max(v, 0), 99.999), 'f', 3, 64) + "%"
+		v := 100 * float64(s.checks-s.failed) / float64(s.checks)
+		s.Availability = strconv.FormatFloat(min(v, 99.999), 'f', 3, 64) + "%"
 	}
 	return s
 }
 
-// Round from the measured durations and reserve 100% for zero downtime.
+// Reserve 100% for windows without failed checks.
 func (s Summary) badge() string {
-	if s.watchedSeconds == 0 || s.Downtime == 0 {
+	if s.failed == 0 {
 		return s.Availability
 	}
-	hundredths := ((s.watchedSeconds-s.Downtime)*10000 + s.watchedSeconds/2) / s.watchedSeconds
+	hundredths := ((s.checks-s.failed)*10000 + s.checks/2) / s.checks
 	return strconv.FormatFloat(float64(min(max(hundredths, 0), 9999))/100, 'f', -1, 64) + "%"
 }
 

@@ -198,7 +198,7 @@ func group(cs []check.Check, step int64) map[int64][]check.Check {
 }
 
 // DayCoverage batches the same 24-hour periods as Buckets, without
-// calculating latency percentiles. Only the check timestamps are needed.
+// calculating latency percentiles. Count only checks inside the rolling window.
 func (t *Trends) DayCoverage(ctx context.Context, ids []int64, now int64) (map[int64][]Bucket, error) {
 	out := make(map[int64][]Bucket, len(ids))
 	if len(ids) == 0 {
@@ -230,11 +230,14 @@ func (t *Trends) DayCoverage(ctx context.Context, ids []int64, now int64) (map[i
 			out[id] = bs
 		}
 		for _, c := range check.Decode(h, raw) {
-			if c.At < first || c.At >= bs[len(bs)-1].End {
+			if c.At < now-r.Span || c.At > now {
 				continue
 			}
 			b := &bs[(c.At-first)/r.Step]
 			b.N++
+			if !c.OK() {
+				b.Failed++
+			}
 			if since > b.Start && since < b.End {
 				b.Start = since
 			}
@@ -312,6 +315,9 @@ func (t *Trends) Buckets(ctx context.Context, monitor int64, r Range, now int64)
 	for at := range saved {
 		rawFrom = max(rawFrom, at+r.Step)
 	}
+	if r.Tier == 0 {
+		rawFrom = max(rawFrom, now-r.Span)
+	}
 	cs, err := t.Checks(ctx, monitor, rawFrom, now)
 	if err != nil {
 		return nil, err
@@ -348,6 +354,11 @@ func (t *Trends) Buckets(ctx context.Context, monitor int64, r Range, now int64)
 		b, ok := saved[s]
 		if r.Raw() {
 			b = Bucket{Start: s, End: s + r.Step, N: len(live[s]), Raw: live[s]}
+			for _, c := range b.Raw {
+				if !c.OK() {
+					b.Failed++
+				}
+			}
 		} else if !ok {
 			b = summarise(s, r.Step, live[s])
 		}

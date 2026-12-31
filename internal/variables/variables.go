@@ -104,6 +104,8 @@ func Uses(tx *sql.Tx, id int64) ([]Use, error) {
 func Save(tx *sql.Tx, box *secret.Box, v *Variable, old Variable) error {
 	if !v.Secret {
 		v.Rules = ""
+	} else if v.Rules != old.Rules {
+		v.Rules = newRules(v.Rules)
 	}
 	if err := v.Check(); err != nil {
 		return err

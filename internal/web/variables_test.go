@@ -39,7 +39,7 @@ func TestVariableLifecycle(t *testing.T) {
 		lacks(t, w, value, "hidden%2Bvalue")
 	}
 	m, err := a.Repo.ActiveOne(ctx, 1)
-	if err != nil || m.URL != "https://id.example.com/realms/standard/.well-known/openid?token=hidden%2Bvalue%26123" || m.Headers[0].Value != "Bearer "+value || !strings.Contains(m.Body, "hidden+value") {
+	if err != nil || len(m.SecretValues) != 1 || m.SecretValues[0] != value || m.URL != "https://id.example.com/realms/standard/.well-known/openid?token=hidden%2Bvalue%26123" || m.Headers[0].Value != "Bearer "+value || !strings.Contains(m.Body, "hidden+value") {
 		t.Fatalf("%+v %v", m, err)
 	}
 	if a.count("monitors WHERE url LIKE '%hidden%'") != 0 {
@@ -115,7 +115,10 @@ func TestLegacyReveal(t *testing.T) {
 	for _, p := range []string{"monitors/1", "channels/1", "channels/2"} {
 		w := c.get("/w/1/" + p + "/edit")
 		has(t, w, 200, "data-reveal")
-		lacks(t, w, "hidden-header", "hidden-body", hook, token)
+		lacks(t, w, "hidden-body", hook, token)
+		if p == "monitors/1" {
+			has(t, w, 200, "hidden-header")
+		}
 	}
 	for _, tc := range []struct{ kind, id, want string }{
 		{"body", "1", "hidden-body"}, {"header", "1", "hidden-header"}, {"webhook", "1", hook}, {"token", "2", token},

@@ -54,10 +54,7 @@ func (s *Server) monitorForm(w http.ResponseWriter, r *http.Request, u ctxUser) 
 	}
 	var hs []headerRow
 	for _, h := range m.Headers {
-		row := headerRow{Name: h.Name, Stored: true}
-		if m.HasRefs && variables.Has(h.Value) {
-			row.Template = h.Value
-		}
+		row := headerRow{Name: h.Name, Stored: true, Template: h.Value}
 		hs = append(hs, row)
 	}
 	return s.monitorFormView(w, r, u, http.StatusOK, m, v, hs, nil)
@@ -145,18 +142,17 @@ func (s *Server) monitorSave(w http.ResponseWriter, r *http.Request, u ctxUser) 
 	var keep []string
 	var rows []headerRow
 	var headerErr string
-	retype := false
+
 	names, values, stored := p["hn"], p["hv"], p["hs"]
 	for i, name := range names {
 		if name = strings.TrimSpace(name); name == "" || i >= len(values) || i >= len(stored) {
 			continue
 		}
 		was := strings.EqualFold(stored[i], name)
-		rows = append(rows, headerRow{Name: name, Stored: was})
+		rows = append(rows, headerRow{Name: name, Stored: was, Template: values[i]})
 		switch {
 		case values[i] != "":
 			m.Headers = append(m.Headers, monitors.Header{Name: name, Value: values[i]})
-			retype = true
 		case was:
 			keep = append(keep, name)
 		default:
@@ -180,7 +176,7 @@ func (s *Server) monitorSave(w http.ResponseWriter, r *http.Request, u ctxUser) 
 			errs["url"] = problem.Error()
 		}
 		if errors.Is(err, monitors.ErrReenter) {
-			errs["headers"], retype = monitors.ErrReenter.Error(), false
+			errs["headers"] = monitors.ErrReenter.Error()
 		}
 		if errors.Is(err, monitors.ErrReenterBody) {
 			errs["body"] = monitors.ErrReenterBody.Error()
@@ -194,9 +190,7 @@ func (s *Server) monitorSave(w http.ResponseWriter, r *http.Request, u ctxUser) 
 		if p.Get("body") != "" && errs["body"] == "" {
 			errs["body"] = "Enter the request body again."
 		}
-		if retype { // secrets are never sent back to the page
-			errs["headers"] = strings.TrimSpace(errs["headers"] + " Enter new header values again.")
-		}
+
 		return s.monitorFormView(w, r, u, http.StatusUnprocessableEntity, m, p, rows, errs)
 	}
 	s.Engine.Reload(m.ID)

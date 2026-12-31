@@ -27,3 +27,22 @@ func TestDestinations(t *testing.T) {
 		}
 	}
 }
+
+func TestSubstring(t *testing.T) {
+	u, _ := url.Parse("https://id.example.com/realms/standard?client=demo")
+	for _, rule := range []string{"realms", "/realm", "ple.com/real", "client=de", "contains:example.com", "https://id.example.com/realms"} {
+		if !Allowed(newRules(rule), u) {
+			t.Error(rule)
+		}
+	}
+	if Allowed("realms", u) {
+		t.Fatal("existing hostname widened")
+	}
+	if Allowed(newRules("other"), u) {
+		t.Fatal("unmatched fragment")
+	}
+	u.Scheme = "http"
+	if Allowed(newRules("realms"), u) {
+		t.Fatal("insecure destination")
+	}
+}

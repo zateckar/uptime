@@ -34,11 +34,11 @@ func TestChartActualSpan(t *testing.T) {
 			has(t, w, 200, `class="sample"`)
 		}
 	}
-	// A check in the exact second the graph ends has zero duration.
+	// A heartbeat counts immediately, even at the exact end of the graph.
 	other := a.monitor(ws, "New", "https://new.example.org")
 	a.record(other, 200)
 	a.now -= 60
-	has(t, c.get("/w/1/monitors/2?static=1&r=90d"), 200, `class="sample"`, "1 check · 95th percentile", "<dd>–</dd>")
+	has(t, c.get("/w/1/monitors/2?static=1&r=90d"), 200, `class="sample"`, "1 check · 95th percentile", "<dd>100%</dd>")
 }
 
 func TestTimedCompressedPage(t *testing.T) {

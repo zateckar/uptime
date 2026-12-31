@@ -6,7 +6,7 @@
 <label class="f">Value<input aria-label="Value" name="value" autocomplete="new-password" spellcheck="false" type="{{if .Secret}}password{{else}}text{{end}}" {{if .Locked}}placeholder="Leave blank to keep the stored secret"{{else}}required value="{{.Value}}"{{end}}></label>
 <fieldset class="destinations"><legend>Allowed destinations</legend>
 <textarea name="rules" rows="3" aria-label="Allowed destinations" spellcheck="false" placeholder="*.example.com&#10;*realms/standard/.well-known*">{{.Rules}}</textarea>
-<small>One per line. Use HTTPS hosts, path patterns, Slack or Telegram. A path narrows the allowed hosts. Without a host, the first owner save binds the secret to that destination.</small>
+<small>One per line. Use an HTTPS URL substring, exact host, *.example.com, Slack or Telegram. Prefix any substring with contains: to match anywhere, including the query on another host. Leave blank to bind on first owner use.</small>
 {{if .Locked}}{{if $.Reveal}}<label class="f">Reveal key (only to change destinations without replacing the secret)<input aria-label="Reveal key" type="password" name="key" autocomplete="new-password"></label>{{else}}<small>To change destinations, enter the secret again or replace it.</small>{{end}}{{end}}</fieldset>
 <label class="f">Description (optional)<input aria-label="Description" name="description" maxlength="300" value="{{.Description}}"></label>
 {{if .UsedBy}}<fieldset><legend>Used by</legend>{{range .UsedBy}}<div>{{.}}</div>{{end}}</fieldset>{{end}}</div>

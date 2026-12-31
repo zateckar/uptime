@@ -98,18 +98,21 @@ func (p *Prober) follow(ctx context.Context, m monitors.Monitor, res *Result) (u
 	}
 	method, headers, payload := m.Method, m.Headers, m.Body
 	var before time.Duration
+	var hide redact
+	if p.Debug != nil {
+		hide = redactor(m.SecretValues)
+	}
 	for hop := 0; ; hop++ {
 		start := time.Now()
 		res.Phases = [check.Phases]uint32{check.Redirects: check.Ms(before)}
 		hopCtx := ctx
 		if logger := debugLog(ctx); logger != nil {
-			logger = logger.With("hop", hop, "origin", monitors.Origin(u))
+			logger = logger.With("hop", hop, "origin", hide(monitors.Origin(u)), "url", hide(u.String()))
 			hopCtx = context.WithValue(ctx, debugKey{}, logger)
-			logger.Debug("request", "method", method, "body_bytes", len(payload), "custom_headers", len(headers), "timeout_s", m.Timeout)
 		}
-		resp, body, cert, err := p.hop(hopCtx, u, method, headers, payload, res, m.Workspace, m.ID)
+		resp, body, cert, err := p.hop(hopCtx, u, method, headers, payload, res, m.Workspace, m.ID, hide, m.Timeout)
 		if logger := debugLog(hopCtx); logger != nil {
-			logResponse(logger, resp, len(body), err, time.Since(start))
+			logResponse(logger, resp, body, err, time.Since(start), hide)
 		}
 		if hop == 0 {
 			res.Cert = cert
@@ -179,9 +182,26 @@ func location(r *http.Response) string {
 
 // hop makes one request. When the response headers arrived, resp is set even
 // if reading the body failed.
-func (p *Prober) hop(ctx context.Context, u *url.URL, method string, headers []monitors.Header, payload string, result *Result, workspace, id int64) (*http.Response, []byte, *Cert, error) {
+func (p *Prober) hop(ctx context.Context, u *url.URL, method string, headers []monitors.Header, payload string, result *Result, workspace, id int64, hide redact, timeout int) (*http.Response, []byte, *Cert, error) {
 	ph := &result.Phases
 	logger := debugLog(ctx)
+	var fields http.Header
+	var fieldMu sync.Mutex
+	if logger != nil {
+		fields = make(http.Header)
+		defer func() {
+			fieldMu.Lock()
+			defer fieldMu.Unlock()
+			if len(fields) == 0 {
+				fields.Set("Host", u.Host)
+				fields.Set("User-Agent", "monitor/1")
+				for _, h := range headers {
+					fields.Set(h.Name, h.Value)
+				}
+			}
+			logger.Debug("request", "method", method, "headers", hide.headers(fields), "body", hide(payload), "body_bytes", len(payload), "custom_headers", len(headers), "timeout_s", timeout)
+		}()
+	}
 	conn, err := p.connect(ctx, u, result, workspace, id)
 	if err != nil {
 		return nil, nil, nil, err
@@ -191,13 +211,19 @@ func (p *Prober) hop(ctx context.Context, u *url.URL, method string, headers []m
 	var cert *Cert
 	if u.Scheme == "https" {
 		t := time.Now()
-		tc := tls.Client(conn, p.tlsConfig(u.Hostname(), &cert))
+		var verify time.Duration
+		var timing *tlsTimingConn
+		if logger != nil {
+			timing = &tlsTimingConn{Conn: conn, start: t}
+			conn = timing
+		}
+		tc := tls.Client(conn, p.tlsConfig(u.Hostname(), &cert, &verify))
 		err = tc.HandshakeContext(ctx)
 		elapsed := time.Since(t)
 		ph[check.TLS] = check.Ms(elapsed)
 		if logger != nil {
 			cs := tc.ConnectionState()
-			logger.Debug("tls", "tls_us", elapsed.Microseconds(), "version", tls.VersionName(cs.Version), "cipher", tls.CipherSuiteName(cs.CipherSuite), "result", outcome(err))
+			logger.Debug("tls", "first_record_us", timing.first.Microseconds(), "verify_us", verify.Microseconds(), "resumed", cs.DidResume, "tls_us", elapsed.Microseconds(), "version", tls.VersionName(cs.Version), "cipher", tls.CipherSuiteName(cs.CipherSuite), "result", outcome(err))
 		}
 		if err != nil {
 			return nil, nil, cert, failure(check.CodeTLS)
@@ -223,6 +249,15 @@ func (p *Prober) hop(ctx context.Context, u *url.URL, method string, headers []m
 	trace := &httptrace.ClientTrace{
 		WroteRequest:         func(httptrace.WroteRequestInfo) { mu.Lock(); sent = time.Now(); mu.Unlock() },
 		GotFirstResponseByte: func() { mu.Lock(); first = time.Now(); mu.Unlock() },
+	}
+	if logger != nil {
+		trace.WroteHeaderField = func(key string, values []string) {
+			fieldMu.Lock()
+			defer fieldMu.Unlock()
+			for _, v := range values {
+				fields.Add(key, v)
+			}
+		}
 	}
 	var reader io.Reader
 	if payload != "" {
@@ -351,12 +386,14 @@ func (p *Prober) dial(ctx context.Context, addrs []netip.Addr, port string) (net
 
 // tlsConfig records the certificate and then verifies it, inside the
 // handshake. A bad certificate therefore stops the check before any request.
-func (p *Prober) tlsConfig(host string, out **Cert) *tls.Config {
+func (p *Prober) tlsConfig(host string, out **Cert, verify *time.Duration) *tls.Config {
 	return &tls.Config{
 		ServerName:         host,
 		NextProtos:         []string{"h2", "http/1.1"},
 		InsecureSkipVerify: true, // VerifyConnection does the full verification
 		VerifyConnection: func(cs tls.ConnectionState) error {
+			start := time.Now()
+			defer func() { *verify = time.Since(start) }()
 			if len(cs.PeerCertificates) == 0 {
 				return errors.New("no certificate")
 			}
