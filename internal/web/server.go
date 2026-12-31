@@ -9,7 +9,6 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
-	"sync"
 	"time"
 
 	"monitor/internal/alert"
@@ -34,8 +33,6 @@ type Server struct {
 	Enricher *enrich.Enricher
 	OIDC     *auth.Provider // nil when single sign-on is off
 	Now      func() time.Time
-
-	warnProxy sync.Once
 }
 
 func (s *Server) now() time.Time {
@@ -191,12 +188,20 @@ func (s *Server) run(w http.ResponseWriter, r *http.Request, u ctxUser, h handle
 
 func (s *Server) user(r *http.Request) (u ctxUser, err error) {
 	u.started = time.Now()
-	c, err := r.Cookie(s.cookieName("session"))
-	if err != nil {
-		return u, auth.ErrNoSession
+	if s.Cfg.ProxyAuth {
+		u.User, err = s.proxyUser(r)
+		if err != nil && !errors.Is(err, auth.ErrNoSetup) {
+			return ctxUser{}, err
+		}
 	}
-	if u.User, u.Session, err = s.Auth.Session(r.Context(), c.Value); err != nil {
-		return ctxUser{}, err
+	if u.ID == 0 {
+		c, err := r.Cookie(s.cookieName("session"))
+		if err != nil {
+			return u, auth.ErrNoSession
+		}
+		if u.User, u.Session, err = s.Auth.Session(r.Context(), c.Value); err != nil {
+			return ctxUser{}, err
+		}
 	}
 	u.Workspaces, err = s.Auth.Workspaces(r.Context(), u.ID)
 	return u, err
@@ -259,6 +264,8 @@ func pathID(r *http.Request, name string) int64 {
 
 func (s *Server) fail(w http.ResponseWriter, r *http.Request, u ctxUser, err error) {
 	switch {
+	case errors.Is(err, errProxyIdentity):
+		http.Error(w, err.Error(), http.StatusBadRequest)
 	case errors.Is(err, monitors.ErrNotFound):
 		s.message(w, r, u, http.StatusNotFound, "Page not found", "It may have been deleted, or you may not have access to it.")
 	case errors.Is(err, context.Canceled):

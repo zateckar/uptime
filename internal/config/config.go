@@ -16,16 +16,17 @@ import (
 )
 
 type Config struct {
-	DNSCacheTTL time.Duration
-	Debug       bool
-	PublicDNS   bool
-	URL         *url.URL // address people open, from MONITOR_HOST
-	Listen, DB  string
-	Key         []byte
-	RevealHash  []byte
-	AllowCIDRs  []netip.Prefix // internal ranges that may be monitored
-	Proxies     []netip.Prefix // proxies whose X-Forwarded-For is believed
-	OIDC        *OIDC          // nil when single sign-on is off
+	DNSCacheTTL     time.Duration
+	Debug           bool
+	ProxyAuth       bool
+	PublicDNS       bool
+	URL             *url.URL // address people open, from MONITOR_HOST
+	Listen, DB      string
+	Key             []byte
+	RevealHash      []byte
+	AllowCIDRs      []netip.Prefix // internal ranges that may be monitored
+	UseForwardedFor bool
+	OIDC            *OIDC // nil when single sign-on is off
 }
 
 type OIDC struct {
@@ -96,8 +97,13 @@ func Load(getenv func(string) string) (Config, error) {
 	default:
 		return c, errors.New("MONITOR_DNS must be auto, public or system")
 	}
-	if c.Proxies, err = ranges(getenv, "MONITOR_TRUSTED_PROXIES"); err != nil {
-		return c, err
+	c.UseForwardedFor, err = strconv.ParseBool(or(getenv("MONITOR_USE_FORWARDED_FOR"), "false"))
+	if err != nil {
+		return c, errors.New("MONITOR_USE_FORWARDED_FOR must be true or false")
+	}
+	c.ProxyAuth, err = strconv.ParseBool(or(getenv("MONITOR_PROXY_AUTH"), "false"))
+	if err != nil {
+		return c, errors.New("MONITOR_PROXY_AUTH must be true or false")
 	}
 
 	if issuer := getenv("MONITOR_OIDC_ISSUER"); issuer != "" {

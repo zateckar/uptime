@@ -72,7 +72,7 @@ docker run --rm -p 127.0.0.1:8080:8080 -v uptime:/data -v "${PWD}\monitor_key:/k
 
 ## Settings
 
-With compose.yaml, only `MONITOR_HOST` is needed, in the file `.env`. compose.yaml already sets the key file and the trusted proxy; add other settings under `environment:` of the `monitor` service. To run a certain version, set `UPTIME_VERSION` in `.env` to an image tag.
+With compose.yaml, only `MONITOR_HOST` is needed, in the file `.env`. compose.yaml already sets the key file and enables forwarded client addresses; add other settings under `environment:` of the `monitor` service. To run a certain version, set `UPTIME_VERSION` in `.env` to an image tag.
 
 | Variable | Meaning | Default |
 |---|---|---|
@@ -85,7 +85,8 @@ With compose.yaml, only `MONITOR_HOST` is needed, in the file `.env`. compose.ya
 | `MONITOR_DNS` | Resolver for HTTP checks. `auto` selects `public` unless `MONITOR_ALLOW_CIDRS` is set, in which case it selects `system` | `auto` |
 | `MONITOR_DNS_CACHE_TTL` | How long HTTP checks may reuse resolved addresses. Use a duration such as `30s` or `5m`, or `0` to disable caching | `5m` |
 | `MONITOR_DEBUG` | Write one JSON line per diagnostic event for every outbound monitor check to stderr | `false` |
-| `MONITOR_TRUSTED_PROXIES` | Addresses of your reverse proxy, such as `172.31.250.2/32`. The app believes `X-Forwarded-For` only from these | none |
+| `MONITOR_USE_FORWARDED_FOR` | Use the last `X-Forwarded-For` address for rate limits and logs. Enable only behind a proxy that sets this header | `false` (Compose enables it) |
+| `MONITOR_PROXY_AUTH` | Automatically sign in users identified by a trusted proxy | `false` |
 | `HTTPS_PROXY`, `NO_PROXY` | Proxy for alerts, sign-in and registration lookups. Checks always connect directly | none |
 
 Private, loopback and link-local addresses are blocked unless you allow them, because anyone who can add a monitor could otherwise reach your internal network. Cloud metadata addresses stay blocked in any case.
@@ -145,6 +146,28 @@ Register this redirect address with your provider: `https://monitor.example.com/
 
 Emails and domains count only when the provider marks the address as verified. Groups come from the `groups` claim. Lists are checked at each sign-in; a session that has already started lasts up to 7 days. Signing in alone gives no access to a workspace: people also need an invitation.
 
+### Sign in through an authentication proxy
+
+Complete first-account setup and create your workspace invitation before enabling this option. Keep a protected way to reach the local administrator account without identity headers.
+
+Set this variable in the app environment or Compose `.env`.
+
+```dotenv
+MONITOR_PROXY_AUTH=true
+```
+
+**Anyone who can reach Monitor directly can impersonate any proxy user when this is enabled.** Allow connections only from your authentication proxy, authenticate visitors at the proxy, and strip all three incoming headers before setting them from authenticated claims. The bundled Caddy configuration only strips these headers. Use [your own reverse proxy](#your-own-reverse-proxy) or configure authentication in Caddy first.
+
+| Header | Meaning |
+|---|---|
+| `X-Forwarded-User` | Required for automatic sign-in. Use a stable, unique, case-sensitive ID that is never reassigned. All proxies share this ID space. |
+| `X-Forwarded-Email` | Optional verified email for address-restricted invitations. Omit it if unverified. |
+| `X-Forwarded-Preferred-Username` | Optional display name. Defaults to the user ID. |
+
+Send one value per header. Monitor checks the identity on every request, gives it precedence over cookies and creates no proxy session cookie. Sign out at the proxy. Without a user header, normal sign-in and existing sessions still work.
+
+The first request creates a separate account with no workspace access. Matching names or emails never link local, OpenID Connect or proxy accounts. Open an invitation through the proxy to join a workspace.
+
 ## Who can see what
 
 - **Everyone** sees only the workspaces they were invited to. For all others, the app answers "not found".
@@ -161,7 +184,7 @@ To use another proxy, remove `caddy` from compose.yaml and publish the app with 
 
 - end HTTPS and forward plain HTTP to port 8080
 - pass on the original `Host` header; the app refuses other names
-- set `X-Forwarded-For`, and be listed in `MONITOR_TRUSTED_PROXIES`. A proxy running directly on this server is `172.31.250.1/32`; one in a container has its own address. Otherwise everyone shares one sign-in limit, and a stranger could use it up
+- set `X-Forwarded-For` to the client IP for per-client sign-in limits. Compose enables `MONITOR_USE_FORWARDED_FOR` for this purpose. Outside Compose, set it to `true` only if all traffic comes through the proxy.
 
 ## Security
 

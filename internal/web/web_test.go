@@ -266,13 +266,18 @@ func TestOtherHostNames(t *testing.T) {
 
 func TestClientAddress(t *testing.T) {
 	a := newApp(t)
-	a.Cfg.Proxies = []netip.Prefix{netip.MustParsePrefix("172.31.0.0/24"), netip.MustParsePrefix("10.9.0.1/32")}
+	direct := httptest.NewRequest("GET", "/", nil)
+	direct.RemoteAddr = "203.0.113.5:9"
+	direct.Header.Set("X-Forwarded-For", "1.1.1.1")
+	if got := a.clientIP(direct).String(); got != "203.0.113.5" {
+		t.Fatalf("unexpected forwarded IP by default: %s", got)
+	}
+	a.Cfg.UseForwardedFor = true
 	for _, x := range []struct{ peer, forwarded, ip, client string }{
 		{"203.0.113.5:9", "", "203.0.113.5", "203.0.113.5"},
-		{"203.0.113.5:9", "1.1.1.1", "203.0.113.5", "203.0.113.5"}, // not our proxy
 		{"172.31.0.2:9", "198.51.100.1", "198.51.100.1", "198.51.100.1"},
 		{"172.31.0.2:9", "1.1.1.1, 198.51.100.1", "198.51.100.1", "198.51.100.1"}, // the first was made up
-		{"172.31.0.2:9", "198.51.100.1, 10.9.0.1", "198.51.100.1", "198.51.100.1"},
+		{"172.31.0.2:9", "198.51.100.1, 10.9.0.1", "10.9.0.1", "10.9.0.1"},
 		{"172.31.0.2:9", "198.51.100.1, junk", "172.31.0.2", "172.31.0.2"},
 		{"172.31.0.2:9", "", "172.31.0.2", "172.31.0.2"},
 		{"[::ffff:172.31.0.2]:9", "2001:db8:1:2:3::4", "2001:db8:1:2:3::4", "2001:db8:1::/48"},

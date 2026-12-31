@@ -49,7 +49,7 @@ func (s *Server) membersPage(w http.ResponseWriter, r *http.Request, u ctxUser) 
 
 func (s *Server) membersView(w http.ResponseWriter, r *http.Request, u ctxUser, status int, d membersData) error {
 	c := s.clock(u)
-	d.WS, d.Roles, d.SSO = u.Workspace.ID, roleOptions(auth.Viewer), s.OIDC != nil
+	d.WS, d.Roles, d.SSO = u.Workspace.ID, roleOptions(auth.Viewer), s.OIDC != nil || s.Cfg.ProxyAuth
 	if d.WSName == "" {
 		d.WSName = u.Workspace.Name
 	}
@@ -84,7 +84,7 @@ func (s *Server) membersView(w http.ResponseWriter, r *http.Request, u ctxUser, 
 func (s *Server) inviteCreate(w http.ResponseWriter, r *http.Request, u ctxUser) error {
 	role, _ := strconv.Atoi(r.PostFormValue("role"))
 	email := ""
-	if s.OIDC != nil {
+	if s.OIDC != nil || s.Cfg.ProxyAuth {
 		email = r.PostFormValue("email")
 	}
 	token, err := s.Auth.Invite(r.Context(), u.Workspace.ID, auth.Role(role), email)

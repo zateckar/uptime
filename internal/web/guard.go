@@ -1,48 +1,53 @@
 package web
 
 import (
+	"errors"
 	"log"
 	"net"
 	"net/http"
 	"net/netip"
 	"strings"
+	"unicode/utf8"
+
+	"monitor/internal/auth"
 )
 
-// clientIP returns the address of the person connecting. X-Forwarded-For is
-// read from the right, and only as far as trusted proxies wrote it: anything
-// further left may be made up.
+var errProxyIdentity = errors.New("Invalid proxy identity headers.")
+
+// When enabled, the deployment must restrict access to the authentication proxy.
+func (s *Server) proxyUser(r *http.Request) (auth.User, error) {
+	var fields [3]string
+	for i, key := range []string{"X-Forwarded-User", "X-Forwarded-Email", "X-Forwarded-Preferred-Username"} {
+		values := r.Header.Values(key)
+		if len(values) == 0 {
+			continue
+		}
+		v := strings.TrimSpace(values[0])
+		if len(values) != 1 || len(v) > 1024 || !utf8.ValidString(v) || strings.ContainsAny(v, ",\r\n\t") {
+			return auth.User{}, errProxyIdentity
+		}
+		fields[i] = v
+	}
+	if fields[0] == "" {
+		return auth.User{}, nil
+	}
+	return s.Auth.ProxyUser(r.Context(), fields[0], fields[1], fields[2])
+}
+
+// Only the last address is supplied by the immediate proxy. Earlier entries
+// can come from the client.
 func (s *Server) clientIP(r *http.Request) netip.Addr {
 	peer, err := netip.ParseAddrPort(r.RemoteAddr)
 	if err != nil {
 		return netip.Addr{}
 	}
-	ip := peer.Addr().Unmap().WithZone("")
-	hops := strings.Split(strings.Join(r.Header.Values("X-Forwarded-For"), ","), ",")
-	if !s.trusted(ip) {
-		if hops[0] != "" {
-			s.warnProxy.Do(func() {
-				log.Printf("requests from %s name another client, but this proxy is not trusted. If it is yours, set MONITOR_TRUSTED_PROXIES; until then everyone behind it shares one sign-in limit", ip)
-			})
-		}
-		return ip
-	}
-	for i := len(hops) - 1; i >= 0 && s.trusted(ip); i-- {
-		a, err := netip.ParseAddr(strings.TrimSpace(hops[i]))
-		if err != nil {
-			break
-		}
-		ip = a.Unmap().WithZone("")
-	}
-	return ip
-}
-
-func (s *Server) trusted(a netip.Addr) bool {
-	for _, p := range s.Cfg.Proxies {
-		if p.Contains(a) {
-			return true
+	if values := r.Header.Values("X-Forwarded-For"); s.Cfg.UseForwardedFor && len(values) > 0 {
+		last := values[len(values)-1]
+		if ip, err := netip.ParseAddr(strings.TrimSpace(last[strings.LastIndexByte(last, ',')+1:])); err == nil {
+			return ip.Unmap().WithZone("")
 		}
 	}
-	return false
+	return peer.Addr().Unmap().WithZone("")
 }
 
 // client names the person connecting for limits. One person can easily get a
