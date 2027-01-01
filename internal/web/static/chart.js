@@ -19,6 +19,8 @@ window.plot=(()=>{
  }
  function setup(box){
   observer?.disconnect()
+  scale=null
+  active=-1
   box.replaceChildren()
   const tools=document.createElement('div')
   tools.className='plot-tools'
@@ -58,8 +60,6 @@ window.plot=(()=>{
    else inspect(b)
   }
   svg.onlostpointercapture=svg.onpointercancel=stopDrag
-  svg.onpointerleave=()=>{if(drag==null&&document.activeElement!==svg)clear()}
-  svg.onblur=clear
   svg.onkeydown=e=>{
    if(e.key==='Escape'||e.key==='-')setZoom(null)
    else if(e.key==='+'||e.key==='='){
@@ -127,6 +127,7 @@ window.plot=(()=>{
   if(range&&range[1]-range[0]<1)return
   zoom=range
   detail=null
+  clear()
   draw()
   if(!range||!data.Step||range[0]<data.Now-604800||range[1]-range[0]>86400||shown.some(r=>r[2]<0))return
   const ctrl=request=new AbortController()
@@ -146,9 +147,10 @@ window.plot=(()=>{
   const [a,b]=zoom||[data.Now-data.Span,data.Now]
   const w=svg.clientWidth,h=svg.clientHeight-24
   if(!w||h<1)return
+  const firstDraw=!scale
+  const selected=shown[active]?.[0]
   scale={a,b,w,h}
   svg.closest('.response').classList.toggle('drilled',!!detail)
-  clear()
   reset.hidden=!zoom
   pan.textContent=zoom?date(a)+' – '+date(b)+' · '+(detail||!data.Step?'Every check':data.Label):'Drag to zoom'
   focus.setAttribute('y2',h)
@@ -156,6 +158,10 @@ window.plot=(()=>{
   const rows=detail||data.Rows
   shown=rows.filter((r,i)=>r[0]<=b&&(r[1]||Math.min(rows[i+1]?.[0]??data.Now,r[0]+2*data.Every+120))>=a)
   if(!shown.length)pan.textContent+=' · No checks in this interval'
+  // Select the latest check only on load. Live updates can shift row indices.
+  const index=firstDraw?shown.length-1:selected==null?-1:shown.findIndex(r=>r[0]===selected)
+  if(index>=0)show(index)
+  else clear()
   // Preserve the highest whole sample per pixel, never average across a
   // spike. Hit testing still uses all original samples, even on a phone.
   const bins=[]
